@@ -24,7 +24,7 @@ MediaMTX or `10080` for SRS):
 
 ```bash
 docker run -d --name goryu --network host --restart unless-stopped \
-  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:3.4
+  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:3.6
 curl http://127.0.0.1:8081/status
 ```
 

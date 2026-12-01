@@ -82,7 +82,7 @@ tagged `X.Y.Z`, `X.Y` and `latest`; pin an exact version for anything long-lived
 
 ```bash
 docker run -d --name goryu --network host --restart unless-stopped \
-  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:3.4.0
+  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:3.6.0
 curl http://127.0.0.1:8081/status
 ```
 
@@ -90,7 +90,7 @@ To build it yourself instead (the image installs a published release):
 
 ```bash
 docker build --no-cache -t goryu docker                                  # newest release
-docker build --build-arg GORYU_VERSION=v3.4.0 -t goryu:v3.4.0 docker     # a pinned one
+docker build --build-arg GORYU_VERSION=v3.6.0 -t goryu:v3.6.0 docker     # a pinned one
 ```
 
 `--no-cache` matters for `latest`: Docker cannot see that the newest release changed, so
