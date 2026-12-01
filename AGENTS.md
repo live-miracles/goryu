@@ -65,7 +65,8 @@ Every failure or recovery path should leave a line that explains it afterwards.
 - Don't swallow an error: either log it or put it in `lastError`
   (process-level) or the stream's `lastError`, and say why it is tolerated.
 - Logs are private and unredacted: streamids (often stream keys) and peer
-  addresses appear in them. The passphrase must not: log a URI only through
+  addresses appear in them. `relay_logf` writes control characters as `?`, so a
+  caller's streamid cannot forge a line; don't write to stderr around it. The passphrase must not: log a URI only through
   `redact_srt_uri()`, and never put a config value in an error message (config
   errors name the key and the passphrase's length, nothing more).
 
@@ -118,7 +119,8 @@ Navigation only; correct an entry when a change makes it stale.
 - `src/relay_config.c/.h` - `goryu.json` parsing (a strict scanner, [ADR 0012](docs/adr/0012-goryu-json-is-read-by-a-strict-scanner.md)), the passphrase rule,
   `build_srt_uri`, `redact_srt_uri`, URI and query parsing (unit-tested).
 - `src/srt_opts.c` (apply and check SRT options), `net.c` (addresses),
-  `log.c` (timestamps, the libsrt log cap), `runtime.c` (run flag, signals,
+  `log.c` (timestamps, control characters replaced, one write per line, the libsrt
+  log cap; unit-tested), `runtime.c` (run flag, signals,
   the monotonic `now_ms` for every decision, `wall_ms` for status timestamps),
   `backoff.c` (retry delays and one session's retry state, unit-tested),
   `ratelimit.c` (a window that lets a few events through and counts the rest,
@@ -213,7 +215,7 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
 
 - `bash scripts/test-unit.sh` - no Docker, a few seconds. Pure modules: config and
   URI parsing, passphrase rules, redaction, backoff, JSON writers, the deadline-bound send, the telemetry rules, the status JSON
-  (every null rule), the stream state table, the command line.
+  (every null rule), the stream state table, the command line, the log line.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds, starts the binary from
   `goryu.json`, checks the usage failure, the status endpoint and the pid.
 - `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about three minutes) - the

@@ -115,3 +115,9 @@ cannot flood the journal the way the libsrt messages once did. The
 passphrase is never logged: the startup line shows the output URI with
 `passphrase=<redacted>`, and a bad config reports the offending key and the
 passphrase's length, not its value.
+
+Every line is written in one write, so lines from two threads do not interleave,
+and every control character in it but the final newline is written as `?`. A
+streamid is chosen by whoever connects, and libsrt passes a newline or an escape
+sequence in it through unchanged, so without this a caller could end a line and
+write one that looks like the relay's own (found by a security scan, 2026-11-30).
