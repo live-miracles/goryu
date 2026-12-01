@@ -408,7 +408,9 @@ scenario_takeover() {
     start_silent_pub "demo/stale"
     check "the silent publisher is accepted and connected downstream" wait_for 10 active_and_connected demo/stale
     check "it forwards nothing" field_is demo/stale .forwardedBytes 0
-    sleep 6 # its input has now been silent for longer than the 5 s staleness limit
+    # Past the seed clip. The newcomer waits up to 5 s for the input to have been silent
+    # for 5 s, which has to come before the relay closes it at 10 s of silence.
+    sleep 3
     start_pub "demo/stale"
     check "the takeover of the stale publisher is logged" wait_for 15 log_has "Duplicate publisher takeover for stale streamid=demo/stale" "$WORK/g.log"
     check "the stale session is closed" wait_for 10 log_has "Connection closed .*streamid=demo/stale" "$WORK/g.log"
@@ -442,7 +444,10 @@ scenario_passphrase() {
     start_pub "demo/enc" "wrong-passphrase-99" 8
     sleep 4
     check "a caller with the wrong passphrase is not accepted" no_stream demo/enc
-    check "no session is logged for the wrong passphrase" bash -c "! grep -q 'Accepted' '$WORK/g.log'"
+    start_pub "demo/enc" "" 8
+    sleep 4
+    check "a caller with no passphrase is not accepted" no_stream demo/enc
+    check "no session is logged for either" bash -c "! grep -q 'Accepted' '$WORK/g.log'"
     start_pub "demo/enc" "$PASSPHRASE"
     check "a caller with the right passphrase is accepted and forwarded" wait_for 10 connected demo/enc
     check "data flows over the encrypted path" forwarding demo/enc
@@ -614,7 +619,7 @@ scenario_bonded_takeover() {
     start_silent_bonded demo/stale --locals 127.0.0.1,127.0.0.2
     check "the silent bonded publisher is accepted" wait_for 10 active_and_connected demo/stale
     check "its group has both legs" wait_for 8 leg_count_is demo/stale 2
-    sleep 6
+    sleep 3 # past the seed clip, and well before the 10 s silence close (see scenario_takeover)
     BOND_SECONDS=40 start_bonded demo/stale
     check "the takeover of the stale bonded publisher is logged" wait_for 15 log_has "Duplicate publisher takeover for stale streamid=demo/stale" "$WORK/g.log"
     check "the stale group's session is closed" wait_for 10 log_has "Connection closed .*streamid=demo/stale" "$WORK/g.log"
@@ -631,6 +636,8 @@ scenario_bonded_passphrase() {
     start_goryu "$WORK/c.json" "$WORK/g.log"
     check "a bonded caller with the wrong passphrase cannot connect" bash -c \
         "LD_LIBRARY_PATH='$LIB_DIR' timeout 15 '$BONDED' --port $IN --streamid demo/enc --passphrase wrong-passphrase-99 </dev/null >/dev/null 2>&1; [ \$? -ne 0 ]"
+    check "a bonded caller with no passphrase cannot connect" bash -c \
+        "LD_LIBRARY_PATH='$LIB_DIR' timeout 15 '$BONDED' --port $IN --streamid demo/enc </dev/null >/dev/null 2>&1; [ \$? -ne 0 ]"
     check "and no session was created for it" bash -c "! grep -q Accepted '$WORK/g.log'"
     BOND_SECONDS=30 start_bonded demo/enc --passphrase "$PASSPHRASE"
     check "a bonded caller with the right passphrase is accepted" wait_for 10 active_and_connected demo/enc
@@ -681,6 +688,34 @@ scenario_shutdown_silent() {
     local rc=0
     wait "$GPID" 2>/dev/null || rc=$?
     check "and exits with status 0" test "$rc" -eq 0
+}
+
+# A caller that connects and sends nothing would otherwise keep its session as long as
+# its connection stays up; enough of them fill the session table.
+scenario_silent() {
+    ports 27
+    write_config "$WORK/c.json" ""
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub "demo/live" "" 60
+    start_silent_pub "demo/quiet"
+    check "the silent publisher is accepted" wait_for 10 active demo/quiet
+    check "it is closed after 10 s without a packet" wait_for 16 log_has "Connection closed .*streamid=demo/quiet reason=input_silent" "$WORK/g.log"
+    check "and its stream is gone" wait_for 3 no_stream demo/quiet
+    check "a publisher that keeps sending is not closed" bash -c "! grep -q 'Connection closed .*streamid=demo/live' '$WORK/g.log'"
+    check "and keeps forwarding" forwarding demo/live
+}
+
+scenario_bonded_silent() {
+    ports 28
+    write_config "$WORK/c.json" ""
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_silent_bonded demo/quiet --locals 127.0.0.1,127.0.0.2
+    check "the silent bonded publisher is accepted" wait_for 10 active demo/quiet
+    check "it is closed after 10 s without a packet" wait_for 16 log_has "Connection closed .*streamid=demo/quiet reason=input_silent" "$WORK/g.log"
+    check "and its stream is gone" wait_for 3 no_stream demo/quiet
+    check "the relay is still running" kill -0 "$GPID"
 }
 
 scenario_bonded_backup() {
@@ -802,7 +837,7 @@ scenario_status_small_stack() {
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
-    status_idle_client shutdown_silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_shutdown
+    status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end long_output_streamid status_small_stack)
 SELECTED=("${@:-${ALL[@]}}")
 

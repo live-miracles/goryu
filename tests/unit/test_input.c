@@ -1,8 +1,8 @@
 /* A session's connection to the publisher (src/input.c): what it learns when it opens
- * the accepted connection (streamid, bonded or plain), the four things a receive can
- * come to, and that a failure is told once in the log, the process lastError and the
- * stream's lastError. The transport is scripted here; the tracker and the stream state
- * are the real ones. */
+ * the accepted connection (streamid, bonded or plain), the five things a receive can
+ * come to, that a failure is told once in the log, the process lastError and the
+ * stream's lastError, and that a publisher which sends nothing is closed. The transport is scripted
+ * here; the tracker and the stream state are the real ones. */
 
 #include "../../src/input.h"
 #include "../../src/relay_common.h"
@@ -255,6 +255,85 @@ static void test_connected_asks_the_transport(void) {
     finish();
 }
 
+/* ---- silence ---- */
+
+/* Receives that time out for `ms` from now, each taking at most a second as the real one
+ * does; at least one receive, so idle_for(0) is a receive that takes no time. Returns the
+ * last result. */
+static input_result_t idle_for(int ms) {
+    char buf[32];
+    int len = 0;
+    input_result_t got;
+    int waited = 0;
+    g_recv_result = INPUT_IDLE;
+    do {
+        int step = ms - waited < INPUT_RECV_TIMEOUT_MS ? ms - waited : INPUT_RECV_TIMEOUT_MS;
+        g_now += step;
+        waited += step;
+        got = input_recv(&g_in, buf, sizeof buf, &len);
+    } while (waited < ms && got == INPUT_IDLE);
+    return got;
+}
+
+static input_result_t one_packet(void) {
+    char buf[32];
+    int len = 0;
+    g_recv_result = INPUT_DATA;
+    g_recv_len = 7;
+    return input_recv(&g_in, buf, sizeof buf, &len);
+}
+
+/* A caller that connects and sends nothing is closed at the limit, not before, and the
+ * close is not an error: the session's close line says why. */
+static void test_a_publisher_that_sends_nothing_is_closed_at_the_limit(void) {
+    start("camera1/main", 0, "");
+    CHECK(idle_for(0) == INPUT_IDLE); /* the first receive starts the count */
+    CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1) == INPUT_IDLE);
+    CHECK(idle_for(1) == INPUT_SILENT);
+    CHECK(g_log_count == 1); /* the accept line only */
+    CHECK(snapshot(g_slot)->last_error[0] == '\0');
+    finish();
+}
+
+/* Every packet starts the count again, so a stream that flows is never closed. */
+static void test_each_packet_restarts_the_silence_count(void) {
+    start("camera1/main", 0, "");
+    CHECK(idle_for(0) == INPUT_IDLE);
+    for (int i = 0; i < 5; ++i) {
+        CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1000) == INPUT_IDLE);
+        CHECK(one_packet() == INPUT_DATA);
+    }
+    CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1) == INPUT_IDLE);
+    CHECK(idle_for(1) == INPUT_SILENT);
+    finish();
+}
+
+/* The count starts at the first receive, so the time a session spends claiming its
+ * streamid (up to 5 s behind a duplicate) or connecting the downstream is not counted. */
+static void test_the_silence_count_starts_at_the_first_receive(void) {
+    start("camera1/main", 0, "");
+    g_now += 8000; /* the claim and the first connect */
+    CHECK(idle_for(0) == INPUT_IDLE);
+    CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1) == INPUT_IDLE);
+    CHECK(idle_for(1) == INPUT_SILENT);
+    finish();
+}
+
+/* A lost connection or a failure is still reported as such after a long silence. */
+static void test_closed_and_failed_are_not_turned_into_silence(void) {
+    start("camera1/main", 0, "");
+    char buf[32];
+    int len = 0;
+    CHECK(idle_for(0) == INPUT_IDLE);
+    g_now += INPUT_SILENCE_TIMEOUT_MS * 2;
+    g_recv_result = INPUT_CLOSED;
+    CHECK(input_recv(&g_in, buf, sizeof buf, &len) == INPUT_CLOSED);
+    g_recv_result = INPUT_FAILED;
+    snprintf(g_recv_reason, sizeof g_recv_reason, "fake receive broke");
+    CHECK(input_recv(&g_in, buf, sizeof buf, &len) == INPUT_FAILED);
+    finish();
+}
+
 int main(void) {
     g_snap = calloc(MAX_ACTIVE_SESSIONS, sizeof *g_snap);
     test_open_takes_the_streamid_from_the_connection();
@@ -267,6 +346,10 @@ int main(void) {
     test_a_failed_receive_is_recorded_everywhere();
     test_a_failure_without_a_stream_still_reaches_the_log_and_process_error();
     test_connected_asks_the_transport();
+    test_a_publisher_that_sends_nothing_is_closed_at_the_limit();
+    test_each_packet_restarts_the_silence_count();
+    test_the_silence_count_starts_at_the_first_receive();
+    test_closed_and_failed_are_not_turned_into_silence();
     free(g_snap);
     TEST_SUMMARY("test_input");
 }

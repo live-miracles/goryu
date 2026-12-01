@@ -13,12 +13,23 @@
  * was closed. */
 #define INPUT_RECV_TIMEOUT_MS 1000
 
+/* A publisher that sends no packet for this long is closed (INPUT_SILENT). Without it a
+ * caller could connect, send nothing and keep its session for as long as libsrt's
+ * keepalives kept the connection up, so 256 such callers shut every encoder out of the
+ * relay. 10 s is SRS's default peer_idle_timeout, after which an SRS downstream drops a
+ * silent publisher anyway, and it is twice DUPLICATE_TAKEOVER_STALE_MS, so a stale
+ * session is still taken over by a reconnecting encoder rather than vanishing under it.
+ * Counted from the first receive: the claim and the first connect do not count. */
+#define INPUT_SILENCE_TIMEOUT_MS 10000
+
 /* What a receive came to. */
 typedef enum input_result {
     INPUT_DATA,   /* `len` bytes are in the buffer */
     INPUT_IDLE,   /* nothing arrived within INPUT_RECV_TIMEOUT_MS: ask again */
     INPUT_CLOSED, /* the connection ended, as connections do: not an error */
     INPUT_FAILED, /* the receive failed: logged and recorded already */
+    INPUT_SILENT, /* nothing for INPUT_SILENCE_TIMEOUT_MS: end the session. Not an error,
+                     so not logged here; the session's close line names it */
 } input_result_t;
 
 /* What the session learns about an accepted connection. */
@@ -58,6 +69,8 @@ typedef struct input {
     char streamid[1024]; /* the connection's, else the default; "" when neither */
     char peer_ip[INET6_ADDRSTRLEN];
     int peer_port;
+    int receiving;          /* the first receive has been made */
+    long long last_data_ms; /* when the last packet came, else the first receive began */
 } input_t;
 
 /* Opens an accepted connection: applies the receive timeout, settles the streamid (the
@@ -69,7 +82,9 @@ void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn,
 int input_connected(const input_t *in);
 
 /* One receive. A failure is told here, once: in the log, the process lastError and the
- * stream's lastError. Closing and idling are not failures and say nothing. */
+ * stream's lastError. Closing, idling and silence are not failures and say nothing. A
+ * receive that times out after INPUT_SILENCE_TIMEOUT_MS without a packet is
+ * INPUT_SILENT. */
 input_result_t input_recv(input_t *in, char *buf, int cap, int *len);
 
 #endif

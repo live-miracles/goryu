@@ -5,6 +5,7 @@
 
 #include "log.h"
 #include "relay_common.h"
+#include "runtime.h"
 #include "stream_state.h"
 
 void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn, int slot,
@@ -36,6 +37,10 @@ int input_connected(const input_t *in) {
 }
 
 input_result_t input_recv(input_t *in, char *buf, int cap, int *len) {
+    if (!in->receiving) {
+        in->receiving = 1;
+        in->last_data_ms = now_ms();
+    }
     char reason[256];
     reason[0] = '\0';
     input_result_t result = in->transport->recv(in->conn, buf, cap, len, reason, sizeof reason);
@@ -46,6 +51,11 @@ input_result_t input_recv(input_t *in, char *buf, int cap, int *len) {
                           reason);
         relay_logf("%s failed peer=%s:%d streamid=%s error=\"%s\"\n", op, in->peer_ip,
                    in->peer_port, streamid_or_empty(in->streamid), reason);
+    }
+    if (result == INPUT_DATA) {
+        in->last_data_ms = now_ms();
+    } else if (result == INPUT_IDLE && now_ms() - in->last_data_ms >= INPUT_SILENCE_TIMEOUT_MS) {
+        return INPUT_SILENT;
     }
     return result;
 }

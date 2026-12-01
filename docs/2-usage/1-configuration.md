@@ -81,6 +81,11 @@ leaves validation to libsrt's normal encrypted handshake. Encoders must use the 
 passphrase. By default the output connection uses it too, so the downstream server
 needs the same one. To run unencrypted end to end, use `""`.
 
+The passphrase is also the only thing that keeps strangers out: a caller without it
+is refused in the handshake and never gets a session. With `""`, anyone who can reach
+the input port can publish and hold sessions until the table's 256 are full, so leave
+it empty only where a firewall or a private network limits who can reach the port.
+
 ### Destination passphrase
 
 The downstream server does not have to share the encoder's passphrase. Add

@@ -90,6 +90,7 @@ static void *session_main(void *arg) {
         }
         if (got != INPUT_DATA) {
             if (got == INPUT_FAILED) close_reason = "input_error";
+            if (got == INPUT_SILENT) close_reason = "input_silent";
             break;
         }
         record_stream_input_progress(s.slot);

@@ -83,8 +83,9 @@ Navigation only; correct an entry when a change makes it stale.
   `session_spawn` starts it.
 - `src/input.c` - a session's connection to the publisher (`input_open`, `input_recv`,
   `input_connected`): the streamid (the connection's, else the downstream URI's), and
-  the receive's four outcomes, where a failure is logged and recorded once. The
-  receive wakes every `INPUT_RECV_TIMEOUT_MS` so a closed session ends. It reaches libsrt
+  the receive's five outcomes, where a failure is logged and recorded once. The
+  receive wakes every `INPUT_RECV_TIMEOUT_MS` so a closed session ends, and a
+  publisher silent for `INPUT_SILENCE_TIMEOUT_MS` is closed. It reaches libsrt
   only through an `input_transport_t`; `src/srt_input.c` is the libsrt one (the
   timeout, the streamid, the receive and the error codes sorted). Unit-tested with a
   scripted transport.

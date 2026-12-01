@@ -41,10 +41,28 @@ A second connection with a streamid that is already active waits up to 5 s:
 This lets an encoder that crashed and reconnected recover quickly, without
 letting a second encoder hijack a stream that is still flowing.
 
+## Silent publishers
+
+A publisher whose connection stays up but sends no packet for 10 s is closed
+(`Connection closed ... reason=input_silent`), which frees its session and its
+downstream connection. Before this, a caller that connected and sent nothing kept its
+session for as long as libsrt's keepalives kept the connection up, so 256 of them
+filled the session table and shut every encoder out (found by a security scan,
+2026-11-30; a passphrase already keeps out callers without it), and a wedged
+encoder held its stream until another publisher took it over.
+
+10 s is SRS's default `peer_idle_timeout`: an SRS downstream drops a publisher that
+sends nothing for that long anyway, so Goryu is never stricter than the server behind
+it. It is also twice the 5 s stale test above, so a reconnecting encoder still takes
+over a stale session first. A network outage is not affected: when nothing arrives
+at all, libsrt itself drops the connection after 5 s, and the encoder reconnects as
+before. The count starts at the session's first receive, so the wait to claim a
+streamid is not counted.
+
 ## Clock steps
 
 The waits and timers above (the retry backoff, the 10 s healthy period, the 5 s stale
-test, the once-a-second sampling and the log windows) run on the monotonic clock, so
+test, the 10 s silence limit, the once-a-second sampling and the log windows) run on the monotonic clock, so
 setting the system clock (an NTP step at boot, a VM resuming) does not delay a retry
 by the length of the step or make a flowing stream look stale. The timestamps in the
 [status API](../4-reference/1-status-api.md) (`startedAtMs`, `updatedAtMs`,
