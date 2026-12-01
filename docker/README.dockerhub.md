@@ -29,7 +29,9 @@ curl http://127.0.0.1:8081/status
 ```
 
 Host networking is needed because the status API listens on `127.0.0.1` only. The config
-must be readable by uid 10001 (`chmod 644`). Open the input port for UDP.
+must be readable by uid 10001, the user Goryu runs as. It holds the passphrase, so let
+no one else read it: `sudo chown 10001 goryu.json && sudo chmod 600 goryu.json` (edit it
+with `sudo` from then on). Open the input port for UDP.
 
 ## Tags
 

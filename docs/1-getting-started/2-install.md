@@ -97,8 +97,10 @@ docker build --build-arg GORYU_VERSION=v3.4.0 -t goryu:v3.4.0 docker     # a pin
 a cached build keeps the release it first downloaded.
 
 Use host networking: the status API listens on `127.0.0.1` inside the container, so a
-published port cannot reach it. The config must be readable by uid 10001 (`chmod 644`),
-and is read only at startup, so `docker restart goryu` after changing it. The log is
+published port cannot reach it. The config must be readable by uid 10001, the user Goryu
+runs as; it holds the passphrase, so let no one else read it
+(`sudo chown 10001 goryu.json && sudo chmod 600 goryu.json`, and edit it with `sudo`).
+It is read only at startup, so `docker restart goryu` after changing it. The log is
 the container's stdout (`docker logs goryu`). Open the input port for UDP as in
 [Firewall](#firewall).
 

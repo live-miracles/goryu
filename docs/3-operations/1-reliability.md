@@ -90,7 +90,9 @@ one `N more log line(s) suppressed` summary when it trims.
 This exists because a receive-queue backlog once produced about 35 log lines
 per second for 16 minutes, which loaded a small host enough to starve
 `systemd-journald` and take down its SSH and networking. The cap makes that
-failure structurally impossible whatever triggers the next burst.
+failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
+own lines are not capped: they come once per connection or per downstream retry,
+and a caller without the passphrase causes none.
 
 ## Refused SRT options
 
