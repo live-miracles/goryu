@@ -115,6 +115,10 @@ It never calls libsrt: it copies state that the session threads already
 collected, so polling it adds no work to the forwarding path. Do not expose the
 port; it reports encoder addresses, and it has no authentication: loopback is the
 only access control ([why](../adr/0013-status-api-is-loopback-only-and-unauthenticated.md)).
+Loopback does not stop a web page in a browser on the host, or one tunnelled to the
+port, from reading it through DNS rebinding, so don't browse from the relay host and
+close a tunnel to the status port when you are done
+([the accepted risk](../adr/0013-status-api-is-loopback-only-and-unauthenticated.md#consequences)).
 
 One thread serves it, one client at a time, and a client gets 2 s to send its
 request and to take the reply. A client that connects and says nothing is dropped
