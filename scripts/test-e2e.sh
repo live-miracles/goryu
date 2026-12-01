@@ -483,6 +483,8 @@ scenario_uri_mode() {
     PIDS+=("$GPID")
     check "the relay starts from two URIs" wait_for 5 status
     check "the passphrase is not logged in URI mode either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
+    check "nor left readable in the process's command line" bash -c \
+        "tr '\\0' ' ' </proc/$GPID/cmdline | grep -q 'passphrase=\\*\\*\\*' && ! grep -q '$PASSPHRASE' /proc/$GPID/cmdline"
     check "the log shows the redacted output URI" log_has "passphrase=<redacted>" "$WORK/g.log"
 }
 

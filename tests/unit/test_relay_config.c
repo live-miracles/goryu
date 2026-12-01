@@ -521,6 +521,26 @@ static void test_redact_srt_uri(void) {
     redact_srt_uri("srt://h:1", NULL, 0); /* must not crash */
 }
 
+static void scrub(const char *uri, const char *expected) {
+    char buf[256];
+    snprintf(buf, sizeof buf, "%s", uri);
+    scrub_uri_passphrase(buf);
+    CHECK_STR(buf, expected);
+}
+
+/* The command line keeps its length, so the value is overwritten, not removed. */
+static void test_scrubbing_the_passphrase_from_a_command_line_uri(void) {
+    scrub("srt://0.0.0.0:10081?mode=listener&passphrase=secret-value-1&pbkeylen=16",
+          "srt://0.0.0.0:10081?mode=listener&passphrase=**************&pbkeylen=16");
+    scrub("srt://h:1?passphrase=secret-value-1", "srt://h:1?passphrase=**************");
+    scrub("srt://h:1?passphrase=a%26b&passphrase=c", "srt://h:1?passphrase=*****&passphrase=*");
+    scrub("srt://h:1?passphrase=", "srt://h:1?passphrase=");
+    scrub("srt://h:1?mode=caller&latency=120", "srt://h:1?mode=caller&latency=120");
+    /* only a parameter named passphrase */
+    scrub("srt://h:1?xpassphrase=abc&streamid=passphrase=abc",
+          "srt://h:1?xpassphrase=abc&streamid=passphrase=abc");
+}
+
 static void test_redacting_a_built_uri(void) {
     char uri[2048], red[2048];
     CHECK(build_srt_uri(uri, sizeof uri, "127.0.0.1", 10080, "my secret/pass+word", 0) == 0);
@@ -687,6 +707,7 @@ int main(void) {
     test_build_srt_uri_truncation_is_an_error();
     test_redact_srt_uri();
     test_redacting_a_built_uri();
+    test_scrubbing_the_passphrase_from_a_command_line_uri();
     test_output_passphrase_defaults_to_the_input_passphrase();
     test_output_passphrase_can_be_empty_or_different();
     test_output_passphrase_is_not_confused_with_passphrase();

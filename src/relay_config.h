@@ -41,6 +41,12 @@ int build_srt_uri(char *out, size_t out_sz, const char *host, int port, const ch
  * "<redacted>", so a URI can be logged. Truncates to out_sz like snprintf. */
 void redact_srt_uri(const char *uri, char *out, size_t out_sz);
 
+/* Overwrites, in place, every byte of the value of any "passphrase" parameter in uri
+ * with '*'. For the command line: the process's arguments are readable by every local
+ * user (ps, /proc/<pid>/cmdline), so the two-URI form scrubs its passphrase once it has
+ * been read. */
+void scrub_uri_passphrase(char *uri);
+
 /* Returns 0 for an empty passphrase or one of 10 to 79 bytes. Otherwise -1,
  * with a message in err that names the key (for example "passphrase" or
  * "output_passphrase") and states the length, never the passphrase. */

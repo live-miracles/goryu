@@ -112,6 +112,10 @@ way, so a refused option stops the relay instead of being ignored (the
 not written to the log; see [Architecture](../4-reference/2-architecture.md#logging).
 
 The two-URI command line follows the same rule for a `passphrase` in either URI.
+Every local user can read a process's command line (`ps`, `/proc/<pid>/cmdline`), so
+Goryu overwrites a passphrase there with `*` as soon as it has read it. It is still
+visible for that first moment and in your shell history, which is another reason to
+use the config file.
 
 A caller with a wrong passphrase is rejected by libsrt during the handshake,
 before Goryu is handed a connection, so Goryu never learns the caller's address

@@ -117,7 +117,8 @@ Navigation only; correct an entry when a change makes it stale.
 - `src/timed_send.c` - send a buffer with one total deadline (the status reply;
   unit-tested over a socketpair).
 - `src/relay_config.c/.h` - `goryu.json` parsing (a strict scanner, [ADR 0012](docs/adr/0012-goryu-json-is-read-by-a-strict-scanner.md)), the passphrase rule,
-  `build_srt_uri`, `redact_srt_uri`, URI and query parsing (unit-tested).
+  `build_srt_uri`, `redact_srt_uri`, `scrub_uri_passphrase` (the command line's
+  passphrase overwritten once read), URI and query parsing (unit-tested).
 - `src/srt_opts.c` (apply and check SRT options), `net.c` (addresses),
   `log.c` (timestamps, control characters replaced, one write per line, the libsrt
   log cap; unit-tested), `runtime.c` (run flag, signals,

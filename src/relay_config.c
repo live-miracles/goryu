@@ -383,6 +383,18 @@ int build_srt_uri(char *out, size_t out_sz, const char *host, int port, const ch
     return w.overflow ? -1 : 0;
 }
 
+void scrub_uri_passphrase(char *uri) {
+    static const char key[] = "passphrase=";
+    for (size_t i = 0; uri[i]; ++i) {
+        int at_param_start = i > 0 && (uri[i - 1] == '?' || uri[i - 1] == '&');
+        if (!at_param_start || strncmp(uri + i, key, sizeof key - 1) != 0) continue;
+        i += sizeof key - 1;
+        while (uri[i] && uri[i] != '&')
+            uri[i++] = '*';
+        if (!uri[i]) break;
+    }
+}
+
 void redact_srt_uri(const char *uri, char *out, size_t out_sz) {
     static const char key[] = "passphrase=";
     static const char mask[] = "<redacted>";

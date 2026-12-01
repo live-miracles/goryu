@@ -40,6 +40,7 @@
 
 #include "log.h"
 #include "net.h"
+#include "relay_config.h"
 #include "relay_options.h"
 #include "runtime.h"
 #include "session.h"
@@ -152,8 +153,15 @@ int main(int argc, char *argv[]) {
 
     relay_options_t opts;
     char err[512];
-    if (parse_relay_options(argc, argv, getenv("SRT_BONDING_STATUS_PORT"), &opts, err, sizeof err) <
-        0) {
+    int parsed =
+        parse_relay_options(argc, argv, getenv("SRT_BONDING_STATUS_PORT"), &opts, err, sizeof err);
+    /* The options hold copies now. Every local user can read a process's arguments (ps,
+     * /proc/<pid>/cmdline), so the two-URI form's passphrase goes from them at once. */
+    if (argc == 3) {
+        scrub_uri_passphrase(argv[1]);
+        scrub_uri_passphrase(argv[2]);
+    }
+    if (parsed < 0) {
         relay_logf("%s\n", err);
         return 1;
     }
