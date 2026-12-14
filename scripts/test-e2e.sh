@@ -105,7 +105,14 @@ start_sink() { # start_sink [passphrase]; sets SINK_PID
         >>"$WORK/sink.log" 2>&1 &
     SINK_PID=$!
     PIDS+=("$SINK_PID")
+    # ffmpeg takes 100-200 ms to bind. A relay that connects before then gets no answer,
+    # times out after 3 s and backs off; a sink that dies during that wait (seen on the
+    # Dec 5 and Dec 12 nightlies in the silent scenario) is never replaced. Starting the
+    # relay only once the sink listens removes the race.
+    wait_for 10 sink_listening || echo "start_sink: nothing listening on udp/$OUT after 10 s" >&2
 }
+
+sink_listening() { [[ -n "$(ss -Hlun "sport = :$OUT")" ]]; }
 
 # PUB_RATE=4M sends a 720p stream of that bitrate instead of the tiny default one: a
 # real encoder sends a packet every few milliseconds, which the default does not.

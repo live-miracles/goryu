@@ -89,6 +89,27 @@ static struct sockaddr_in make_addr(const char *ip, int port) {
     return sa;
 }
 
+/* srt_connect_group returns once one leg is up; the others may still be connecting.
+ * Sending before they are members lets the group run on a single leg for a while, and a
+ * leg that joins late can stay idle (seen once, on the Dec 10 nightly: the first leg never
+ * carried data, and dropping the other left the group with nothing). Wait, bounded, until
+ * every leg is a member that is no longer pending, and say what was seen if not. */
+static void wait_for_members(SRTSOCKET group, int legs) {
+    SRT_SOCKGROUPDATA data[MAX_LEGS];
+    size_t n = 0;
+    for (int i = 0; i < 100; ++i) {
+        n = MAX_LEGS;
+        if (srt_group_data(group, data, &n) != SRT_ERROR && (int)n >= legs) {
+            int pending = 0;
+            for (size_t k = 0; k < n; ++k)
+                if (data[k].memberstate == SRT_GST_PENDING) ++pending;
+            if (!pending) return;
+        }
+        usleep(50000);
+    }
+    fprintf(stderr, "bonded_caller: %zu of %d leg(s) ready after 5 s, sending anyway\n", n, legs);
+}
+
 int main(int argc, char **argv) {
     const char *host = "127.0.0.1";
     const char *streamid = "";
@@ -196,6 +217,7 @@ int main(int argc, char **argv) {
 
     if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
     fprintf(stderr, "bonded_caller: connected, %d leg(s)\n", legs);
+    wait_for_members(group, legs);
 
     double start = now_s();
     int dropped = 0, added = 0;
