@@ -1,6 +1,6 @@
 # Log libsrt's rejected handshakes with their peer
 
-A caller with a wrong or missing passphrase is rejected inside libsrt, and Goryu logged nothing with its address, so an operator could not ban it. Goryu now writes `Rejected handshake peer=<ip>:<port> reason=<passphrase|encryption|other> streamid=<id>` for each one. The line is the interface (for fail2ban and the like); there is no status API field.
+A caller with a wrong or missing passphrase is rejected inside libsrt, and Goryu logged nothing with its address, so an operator could not ban it. Goryu now writes `Rejected handshake peer=<ip>:<port> reason=<passphrase|encryption|other> streamid=<id>` for each one that libsrt reports with the word "rejecting"; `other` is best effort. The line is the interface (for fail2ban and the like); there is no status API field.
 
 libsrt 1.5.6 calls the listen callback before it checks the key, so the callback has the peer and streamid but cannot know the outcome. The outcome is only a libsrt error log line (cn area, tagged `@<socketid>:`) written on the same thread. The callback records the peer per thread and socket id, and the libsrt log handler matches the error line for that socket, writes one Goryu line and clears the record.
 
@@ -13,4 +13,4 @@ libsrt 1.5.6 calls the listen callback before it checks the key, so the callback
 
 ## Consequences
 
-The match depends on libsrt's message text. The libsrt commit is pinned and `tests/unit/test_handshake_log.c` and the e2e passphrase scenarios fail if the text changes; update the patterns when libsrt is bumped. The lines have their own window of 10 per second with a suppression summary, so a flood from many addresses can leave some unlogged. If installing the callback fails, the relay still starts and says so.
+The match depends on libsrt's message text. The libsrt commit is pinned and the e2e passphrase scenarios fail if the text changes (the unit tests use fixed strings and cannot notice); update the patterns when libsrt is bumped. The lines have their own window of 10 per second with a suppression summary, so a flood from many addresses can leave some unlogged. If installing the callback fails, the relay still starts and says so.

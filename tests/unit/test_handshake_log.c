@@ -84,8 +84,8 @@ static void test_the_reason_is_read_from_libsrts_message(void) {
     CHECK_STR(handshake_reject_reason("@1: HS KMREQ: Peer declares encryption, but agent does "
                                       "not - rejecting per enforced encryption"),
               "encryption");
-    CHECK_STR(handshake_reject_reason("@1: interpretSrtHandshake: minimum peer version 1.3.0 "
-                                      "(HSv5 only), rejecting HSv4 client"),
+    CHECK_STR(handshake_reject_reason("@1: HS EXT: some other check failed - "
+                                      "rejecting connection"),
               "other");
     CHECK(handshake_reject_reason("@1: some unrelated error") == NULL);
     CHECK(handshake_reject_reason(NULL) == NULL);

@@ -72,7 +72,7 @@ and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
 | New encoder can't take over a stream | `Duplicate publisher rejected`: the old session was still sending within the last 5 s |
 | One leg missing | `input.legs` shorter than before; the leg's link is down or libsrt dropped it within a second |
 | High loss on a leg | that leg's `recvLossTotal`, `retransTotal`, `rttMs`, `belatedTotal`; group-level loss fields are null by design |
-| Bad passphrase | no Goryu line exists for it ([why](../../docs/3-operations/1-reliability.md#what-is-not-logged)); check the encoder and edge firewall |
+| Bad passphrase | `Rejected handshake peer=... reason=passphrase|encryption` names the caller ([format](../../docs/3-operations/1-reliability.md#rejected-handshakes)); `reason=encryption` also means a caller sent a passphrase to a Goryu with an empty one; redact the peer and streamid before writing it down |
 | Host sluggish with Goryu logging heavily | `suppressed` lines and the log rate; see [Log volume](../../docs/3-operations/1-reliability.md#log-volume) |
 
 Field meanings and null rules: [Status API](../../docs/4-reference/1-status-api.md).

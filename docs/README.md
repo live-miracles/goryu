@@ -14,7 +14,7 @@
 
 ## Operations
 
-- [Reliability](3-operations/1-reliability.md): retry, duplicate publishers, log cap, and what is and is not logged
+- [Reliability](3-operations/1-reliability.md): retry, duplicate publishers, log cap, rejected handshakes, and the log volume
 
 ## Reference
 

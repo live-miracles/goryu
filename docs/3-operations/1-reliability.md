@@ -145,8 +145,13 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - `reason=passphrase`: the key exchange failed (a wrong passphrase).
   `reason=encryption`: one side encrypts and the other does not (a caller with no
   passphrase; also a caller that sends one to a Goryu whose `passphrase` is empty).
-  `reason=other`: libsrt rejected it for another reason. libsrt reports a wrong
+  `reason=other`: libsrt rejected it for another reason, best effort: only
+  rejections whose libsrt message says "rejecting" are logged, so some (for example
+  an oversized streamid) leave only libsrt's own `srt[...]` error line. libsrt reports a wrong
   and an unexpected-missing key the same way, so they cannot be told apart.
+- One connection attempt can log more than one line: libsrt handles each repeated
+  handshake packet that arrives before the caller sees the rejection, so set
+  fail2ban's `maxretry` with that in mind.
 - Ban on `reason=passphrase` and `reason=encryption`, not `other`. The format is
   the interface; it will not change without a release note.
 - At most 10 such lines per second for the whole process, then
@@ -162,8 +167,13 @@ A fail2ban filter (`/etc/fail2ban/filter.d/goryu.conf`):
 
 ```
 [Definition]
-failregex = Rejected handshake peer=<HOST>:\d+ reason=(passphrase|encryption) streamid=
+failregex = ^\W*Rejected handshake peer=<HOST>:\d+ reason=(passphrase|encryption) streamid=
 ```
+
+Keep the `^`. The streamid is written by whoever connects and can contain text that
+looks like a whole line; a caller libsrt rejects for another reason (`reason=other`)
+needs no passphrase and could otherwise get any address banned. Only the start of the
+line is Goryu's own.
 
 Why the lines are matched in libsrt's error log and not logged from a callback:
 [ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md).
