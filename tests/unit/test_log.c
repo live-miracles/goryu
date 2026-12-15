@@ -16,6 +16,11 @@
 long long now_ms(void) {
     return 1000;
 }
+int handshake_log_filter(int level, const char *message) {
+    (void)level;
+    (void)message;
+    return 0;
+}
 void srt_setloglevel(int ll) {
     (void)ll;
 }

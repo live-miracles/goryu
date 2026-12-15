@@ -38,6 +38,7 @@
 
 #include <srt/srt.h>
 
+#include "handshake_log.h"
 #include "log.h"
 #include "net.h"
 #include "relay_config.h"
@@ -88,6 +89,14 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
         srt_close(srv);
         return SRT_INVALID_SOCK;
     }
+    /* libsrt refuses a caller with a wrong or missing passphrase inside its handshake,
+     * before srt_accept returns, so the hook is the only place its address is seen. A
+     * failure here only costs those log lines, so the relay starts without them. */
+    if (srt_listen_callback(srv, handshake_log_hook, NULL) == SRT_ERROR) {
+        set_last_errorf("srt_listen_callback: %s", srt_getlasterror_str());
+        relay_logf("srt_listen_callback: %s (rejected handshakes will not be logged)\n",
+                   srt_getlasterror_str());
+    }
     if (srt_listen(srv, LISTEN_BACKLOG) == SRT_ERROR) {
         set_last_errorf("srt_listen: %s", srt_getlasterror_str());
         relay_logf("srt_listen: %s\n", srt_getlasterror_str());
@@ -103,6 +112,7 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target) {
     while (relay_running()) {
         SRT_EPOLL_EVENT ev[MAX_EVENTS];
         int n = srt_epoll_uwait(ep, ev, MAX_EVENTS, 1000);
+        handshake_log_tick();
         if (n <= 0) continue;
 
         for (int i = 0; i < n && relay_running(); ++i) {

@@ -111,7 +111,11 @@ joining or leaving is logged by the stats sampler (see the
 [status API](1-status-api.md)), at most 12 lines per stream per 30 s; a leg that
 flaps faster than that is summarised once the window ends
 (`Bonded leg events suppressed streamid=... count=N in the last 30 s`), so a bad link
-cannot flood the journal the way the libsrt messages once did. The
+cannot flood the journal the way the libsrt messages once did. A caller libsrt
+rejects in the handshake is logged by `handshake_log.c`: a listen callback
+records the caller's address and streamid, and the libsrt log handler turns
+libsrt's rejection error into one line, with a 10 lines per second window of
+its own ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)). The
 passphrase is never logged: the startup line shows the output URI with
 `passphrase=<redacted>`, and a bad config reports the offending key and the
 passphrase's length, not its value.
