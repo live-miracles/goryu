@@ -119,6 +119,9 @@ Navigation only; correct an entry when a change makes it stale.
 - `src/relay_config.c/.h` - `goryu.json` parsing (a strict scanner, [ADR 0012](docs/adr/0012-goryu-json-is-read-by-a-strict-scanner.md)), the passphrase rule,
   `build_srt_uri`, `redact_srt_uri`, `scrub_uri_passphrase` (the command line's
   passphrase overwritten once read), URI and query parsing (unit-tested).
+- `src/handshake_log.c/.h` - the log line for a caller libsrt rejects in the handshake (`handshake_log_hook`
+  on the listener records peer and streamid; `handshake_log_filter`, called first by the libsrt log handler in
+  `log.c`, matches libsrt's error, ADR 0018; its own 10 lines/s window; unit-tested).
 - `src/srt_opts.c` (apply and check SRT options), `net.c` (addresses),
   `log.c` (timestamps, control characters replaced, one write per line, the libsrt
   log cap; unit-tested), `runtime.c` (run flag, signals,
@@ -250,10 +253,11 @@ assumptions and unintended changes. Run `bash scripts/format.sh` for any change 
 `src/` or `tests/`, and the three test layers for every code change. A documentation-only change needs
 no build; check by eye that relative links and anchors resolve.
 
-Never run `git push`, create or push a tag, or open or merge a PR unless the user
-explicitly asks for it in that request; committing stays local. A release is a
-tag equal to `VERSION`; a published release is never overwritten, so fix forward
-with a new version.
+Committing, pushing a branch and opening a PR are fine as part of the task. A
+version bump, a tag and a release need the user's approval first: don't change
+`VERSION`, create or push a tag, or publish a release without it. A release is a tag
+equal to `VERSION`; a published release is never overwritten, so fix forward with a
+new version.
 
 **This repository is public on GitHub.** Never commit real streamids that are
 stream keys, SRT passphrases, downstream hostnames that identify a customer, or

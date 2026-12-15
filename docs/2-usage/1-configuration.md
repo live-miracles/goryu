@@ -117,7 +117,7 @@ Goryu overwrites a passphrase there with `*` as soon as it has read it. It is st
 visible for that first moment and in your shell history, which is another reason to
 use the config file.
 
-A caller with a wrong passphrase is rejected by libsrt during the handshake,
-before Goryu is handed a connection, so Goryu never learns the caller's address
-for those attempts. See
-[what is not logged](../3-operations/1-reliability.md#what-is-not-logged).
+A caller with a wrong or missing passphrase is rejected by libsrt during the
+handshake, before Goryu is handed a connection. Goryu logs one line with the
+caller's address for each, which a tool such as fail2ban can act on. See
+[rejected handshakes](../3-operations/1-reliability.md#rejected-handshakes).

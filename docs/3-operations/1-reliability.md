@@ -85,14 +85,17 @@ libsrt's own log level is set to errors only at startup, so its per-packet
 diagnostics (for example receive-queue pressure warnings under sustained loss)
 are never formatted. As a backstop, a custom handler caps libsrt's log output
 at 20 lines per second for the whole process, regardless of level, and prints
-one `N more log line(s) suppressed` summary when it trims.
+one `N more log line(s) suppressed` summary when it trims. The one exception is
+the error that says libsrt rejected a handshake: the handler turns it into a
+[rejected handshake](#rejected-handshakes) line before the cap, with its own limit.
 
 This exists because a receive-queue backlog once produced about 35 log lines
 per second for 16 minutes, which loaded a small host enough to starve
 `systemd-journald` and take down its SSH and networking. The cap makes that
 failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
-own lines are not capped: they come once per connection or per downstream retry,
-and a caller without the passphrase causes none.
+own lines are not capped: they come once per connection or per downstream retry.
+Callers that fail the handshake are the exception, and have their own limit
+(see below).
 
 ## Refused SRT options
 
@@ -127,11 +130,40 @@ minute, then a count). Before that limit a single idle local connection stopped 
 endpoint, and `SIGTERM` did not stop the relay within 13 s, because shutdown joins
 the status thread.
 
-## What is not logged
+## Rejected handshakes
 
-Bad-passphrase callers are rejected inside libsrt's handshake, so Goryu emits no
-log line for them and has no peer address to log. Depending on libsrt's runtime
-logging, the journal may still show internal SRT errors for failed handshakes.
-Treat those as diagnostic noise, not a stable security log format, and do not
-build a fail2ban rule on them. For events where password guessing is a real
-concern, restrict who can reach the input UDP port at the edge or firewall.
+A caller with a wrong or missing passphrase is turned away inside libsrt's
+handshake, before Goryu is handed a connection. Goryu still writes one line for it,
+so you can block the address:
+
+```
+Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
+```
+
+- `peer` is the caller's address and port, `streamid` what it asked for (empty if
+  none, and cleaned of control characters like every log line).
+- `reason=passphrase`: the key exchange failed (a wrong passphrase).
+  `reason=encryption`: one side encrypts and the other does not (a caller with no
+  passphrase; also a caller that sends one to a Goryu whose `passphrase` is empty).
+  `reason=other`: libsrt rejected it for another reason. libsrt reports a wrong
+  and an unexpected-missing key the same way, so they cannot be told apart.
+- Ban on `reason=passphrase` and `reason=encryption`, not `other`. The format is
+  the interface; it will not change without a release note.
+- At most 10 such lines per second for the whole process, then
+  `Rejected handshake: N more suppressed in the last 1 s (rate limit)` when the
+  window ends. A flood from many addresses can therefore leave some addresses
+  unlogged; the lines that are written still name distinct callers one at a time,
+  and a rule that bans on the first line is not affected. Restrict who can reach
+  the UDP port at the edge when guessing is a real concern.
+- If libsrt cannot install the hook at startup, Goryu logs
+  `srt_listen_callback: ...` and runs without these lines.
+
+A fail2ban filter (`/etc/fail2ban/filter.d/goryu.conf`):
+
+```
+[Definition]
+failregex = Rejected handshake peer=<HOST>:\d+ reason=(passphrase|encryption) streamid=
+```
+
+Why the lines are matched in libsrt's error log and not logged from a callback:
+[ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md).

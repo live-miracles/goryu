@@ -4,7 +4,7 @@
 # state table, a session's place in the relay (the tracker, against a fake clock and a
 # recorded srt_close), a session's connection to its publisher and to the downstream
 # (scripted transports, fake clock), the two clocks, the deadline-bound send and the log
-# line. Needs only gcc.
+# line, the log line for a refused handshake. Needs only gcc.
 #
 # Built like the release (gcc, -Wall -Wextra, here with -Werror) under
 # AddressSanitizer and UndefinedBehaviorSanitizer.
@@ -30,6 +30,7 @@ declare -A SOURCES=(
     [test_stream_state]="src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_tracker]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_log]="src/log.c src/ratelimit.c"
+    [test_handshake_log]="src/handshake_log.c src/ratelimit.c src/net.c"
     [test_input]="src/input.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_output]="src/output.c src/backoff.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c src/net.c"
 )

@@ -73,6 +73,9 @@ _Avoid_: hijack, failover
 
 ### Surroundings
 
+**Rejected handshake**:
+A caller libsrt turned away during the handshake, before Goryu is handed a connection (a wrong or missing passphrase), so it never becomes a session. Goryu writes one log line for it with the caller's address; see [ADR 0018](docs/adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md). Not a rejected duplicate publisher, which completes the handshake and is closed afterwards.
+
 **Status API**:
 The loopback-only JSON endpoint that reports every active stream, its legs and its output.
 

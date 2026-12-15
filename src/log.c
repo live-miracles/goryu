@@ -7,6 +7,7 @@
 
 #include <srt/srt.h>
 
+#include "handshake_log.h"
 #include "ratelimit.h"
 #include "runtime.h"
 
@@ -83,6 +84,10 @@ static void srt_log_handler(void *opaque, int level, const char *file, int line,
     (void)opaque;
     (void)file;
     (void)line;
+
+    /* A refused handshake gets its own line, with the caller's address and its own
+     * bound, so it neither takes from the cap below nor is dropped by it. */
+    if (handshake_log_filter(level, message)) return;
 
     long long now = now_ms();
 

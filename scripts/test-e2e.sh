@@ -180,6 +180,9 @@ status_pid_is() { [[ "$(status | jq .pid)" == "$1" ]]; }
 no_stream() { [[ "$(status | jq -r --arg s "$1" '[.streamStates[] | select(.streamId==$s)] | length')" == 0 ]]; }
 listening_on() { ss -Hltn "sport = :$STATUS" | grep -q "$1:$STATUS"; }
 log_has() { grep -q -- "$1" "$2"; }
+# log_has_rejection <reason=...> <streamid=...> <log>: a "Rejected handshake" line from a
+# loopback peer that carries both.
+log_has_rejection() { grep -E -q -- "Rejected handshake peer=127\\.0\\.0\\.[12]:[0-9]+ $1 $2\$" "$3"; }
 exited_within() { # exited_within <pid> <seconds>
     wait_for "$2" bash -c "! kill -0 $1 2>/dev/null"
 }
@@ -455,9 +458,18 @@ scenario_passphrase() {
     sleep 4
     check "a caller with no passphrase is not accepted" no_stream demo/enc
     check "no session is logged for either" bash -c "! grep -q 'Accepted' '$WORK/g.log'"
+    # A ban rule reads these lines, so the format is pinned (docs/3-operations/1-reliability.md).
+    check "the wrong passphrase is logged with the caller's address, the reason and the streamid" \
+        log_has_rejection 'reason=passphrase' 'streamid=demo/enc' "$WORK/g.log"
+    check "the missing passphrase is logged with the reason encryption" \
+        log_has_rejection 'reason=encryption' 'streamid=demo/enc' "$WORK/g.log"
+    local rejected_before
+    rejected_before="$(grep -c 'Rejected handshake' "$WORK/g.log")"
     start_pub "demo/enc" "$PASSPHRASE"
     check "a caller with the right passphrase is accepted and forwarded" wait_for 10 connected demo/enc
     check "data flows over the encrypted path" forwarding demo/enc
+    check "an accepted caller adds no rejection line" bash -c \
+        "[ \"\$(grep -c 'Rejected handshake' '$WORK/g.log')\" = '$rejected_before' ]"
     check "the passphrase never appears in the log afterwards either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
 }
 
@@ -648,6 +660,10 @@ scenario_bonded_passphrase() {
     check "a bonded caller with no passphrase cannot connect" bash -c \
         "LD_LIBRARY_PATH='$LIB_DIR' timeout 15 '$BONDED' --port $IN --streamid demo/enc </dev/null >/dev/null 2>&1; [ \$? -ne 0 ]"
     check "and no session was created for it" bash -c "! grep -q Accepted '$WORK/g.log'"
+    check "the rejected bonded callers are logged with the reason" \
+        log_has_rejection 'reason=passphrase' 'streamid=demo/enc' "$WORK/g.log"
+    check "the missing passphrase is logged as encryption for a bonded caller too" \
+        log_has_rejection 'reason=encryption' 'streamid=demo/enc' "$WORK/g.log"
     BOND_SECONDS=30 start_bonded demo/enc --passphrase "$PASSPHRASE"
     check "a bonded caller with the right passphrase is accepted" wait_for 10 active_and_connected demo/enc
     check "data flows over the encrypted group" forwarding demo/enc
