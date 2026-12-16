@@ -63,7 +63,7 @@ static void read_leg(leg_reading_t *leg, const SRT_SOCKGROUPDATA *member) {
     leg->have_counters = read_counters(&leg->counters, member->id);
 }
 
-/* Called with the tracker lock held (see read_tracked), so in_sock cannot be closed. */
+/* Called with the slot's sampling gate held, so in_sock cannot be closed. */
 static void read_input(stats_sample_t *sample, SRTSOCKET in_sock) {
     sample->have_in = read_counters(&sample->in, in_sock);
     if (!sample->is_group) return;
@@ -88,7 +88,7 @@ typedef struct sampling {
     SRTSOCKET out_sock;
 } sampling_t;
 
-/* Runs under the tracker's lock (tracker_read_sockets), so the sockets it was told are
+/* Runs under the slot's sampling gate (tracker_read_sockets), so the sockets it was told are
  * tracked cannot be closed meanwhile. */
 static void read_tracked(int input_tracked, int output_tracked, void *ctx) {
     sampling_t *sampling = ctx;

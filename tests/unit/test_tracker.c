@@ -11,7 +11,9 @@
 
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdlib.h>
+#include <time.h>
 #include <unistd.h>
 
 /* ---- stubs for what tracker.c takes from libsrt, log.c and runtime.c ---- */
@@ -338,7 +340,7 @@ static void test_a_read_says_which_sockets_are_still_tracked(void) {
 
 typedef struct taker {
     int slot;
-    volatile int done;
+    atomic_int done;
     SRTSOCKET got;
 } taker_t;
 
@@ -372,6 +374,7 @@ static void test_no_socket_can_be_taken_during_a_read(void) {
     int a = start_session(10);
     hold_t h;
     memset(&h, 0, sizeof h);
+    atomic_init(&h.taker.done, 0);
     h.taker.slot = a;
     tracker_read_sockets(a, 10, SRT_INVALID_SOCK, hold_while_a_taker_waits, &h);
     CHECK(h.done_while_held == 0);
@@ -381,6 +384,240 @@ static void test_no_socket_can_be_taken_during_a_read(void) {
     CHECK(h.taker.got == 10);
     tracker_release(a, 10);
     CHECK(closed_times(10) == 0); /* the taker has the input; it would close it */
+}
+
+typedef struct blocked_sample {
+    pthread_mutex_t mu;
+    pthread_cond_t cond;
+    int entered;
+    int release;
+    int started;
+    int registered;
+    int slot;
+    int new_slot;
+} blocked_sample_t;
+
+static void block_sample(int in, int out, void *arg) {
+    (void)in;
+    (void)out;
+    blocked_sample_t *s = arg;
+    pthread_mutex_lock(&s->mu);
+    s->entered = 1;
+    pthread_cond_broadcast(&s->cond);
+    while (!s->release)
+        pthread_cond_wait(&s->cond, &s->mu);
+    pthread_mutex_unlock(&s->mu);
+}
+
+static void *sampling_thread(void *arg) {
+    blocked_sample_t *s = arg;
+    tracker_read_sockets(s->slot, 10, SRT_INVALID_SOCK, block_sample, s);
+    return NULL;
+}
+
+static void *register_thread(void *arg) {
+    blocked_sample_t *s = arg;
+    int slot = tracker_register(11);
+    read_result_t read = read_sockets(slot, 11, SRT_INVALID_SOCK);
+    pthread_mutex_lock(&s->mu);
+    s->new_slot = slot;
+    s->registered = read.calls == 1 && read.input_tracked && !read.output_tracked;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+    return NULL;
+}
+
+static void *shutdown_thread(void *arg) {
+    blocked_sample_t *s = arg;
+    pthread_mutex_lock(&s->mu);
+    s->started = 1;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+    tracker_close_all();
+    pthread_mutex_lock(&s->mu);
+    s->registered = 1;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+    return NULL;
+}
+
+static void *takeover_thread(void *arg) {
+    blocked_sample_t *s = arg;
+    pthread_mutex_lock(&s->mu);
+    s->started = 1;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+    int result = tracker_acquire_stream(s->new_slot, "camera1/main");
+    pthread_mutex_lock(&s->mu);
+    s->new_slot = result;
+    s->registered = 1;
+    pthread_cond_broadcast(&s->cond);
+    pthread_mutex_unlock(&s->mu);
+    return NULL;
+}
+
+/* A stalled libsrt read for one session must not hold up accepting another. */
+static void test_a_blocked_sample_does_not_block_registration(void) {
+    reset();
+    blocked_sample_t s = {.mu = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    s.slot = start_session(10);
+    pthread_t sampler, registrar;
+    CHECK(pthread_create(&sampler, NULL, sampling_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.entered)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    CHECK(pthread_create(&registrar, NULL, register_thread, &s) == 0);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += 1;
+    pthread_mutex_lock(&s.mu);
+    while (!s.registered && pthread_cond_timedwait(&s.cond, &s.mu, &deadline) == 0) {
+    }
+    int registered_during_sample = s.registered;
+    s.release = 1;
+    pthread_cond_broadcast(&s.cond);
+    pthread_mutex_unlock(&s.mu);
+    pthread_join(sampler, NULL);
+    pthread_join(registrar, NULL);
+    CHECK(registered_during_sample);
+    CHECK(s.new_slot >= 0);
+    tracker_release(s.new_slot, 11);
+    tracker_release(s.slot, 10);
+    pthread_cond_destroy(&s.cond);
+    pthread_mutex_destroy(&s.mu);
+}
+
+static void test_shutdown_waits_for_a_sample_before_closing(void) {
+    reset();
+    blocked_sample_t s = {.mu = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    s.slot = start_session(10);
+    tracker_set_output_socket(s.slot, 20);
+    pthread_t sampler, shutdown;
+    CHECK(pthread_create(&sampler, NULL, sampling_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.entered)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    CHECK(pthread_create(&shutdown, NULL, shutdown_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.started)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 100000000;
+    if (deadline.tv_nsec >= 1000000000) {
+        ++deadline.tv_sec;
+        deadline.tv_nsec -= 1000000000;
+    }
+    pthread_mutex_lock(&s.mu);
+    while (!s.registered && pthread_cond_timedwait(&s.cond, &s.mu, &deadline) == 0) {
+    }
+    CHECK(!s.registered);
+    s.release = 1;
+    pthread_cond_broadcast(&s.cond);
+    pthread_mutex_unlock(&s.mu);
+    pthread_join(sampler, NULL);
+    pthread_join(shutdown, NULL);
+    CHECK(closed_times(10) == 1 && closed_times(20) == 1);
+    tracker_release(s.slot, 10);
+    CHECK(closed_times(10) == 1 && closed_times(20) == 1);
+    pthread_cond_destroy(&s.cond);
+    pthread_mutex_destroy(&s.mu);
+}
+
+static void test_takeover_waits_for_the_holders_sample(void) {
+    reset();
+    blocked_sample_t s = {.mu = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    s.slot = start_session(10);
+    CHECK(tracker_acquire_stream(s.slot, "camera1/main") == 0);
+    tracker_set_output_socket(s.slot, 20);
+    g_now += DUPLICATE_TAKEOVER_STALE_MS;
+    int duplicate = start_session(11);
+    s.new_slot = duplicate;
+    g_holder_slot = s.slot;
+    g_holder_input = 10;
+    g_on_sleep = holder_notices_it_was_closed;
+    pthread_t sampler, takeover;
+    CHECK(pthread_create(&sampler, NULL, sampling_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.entered)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    CHECK(pthread_create(&takeover, NULL, takeover_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.started)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 100000000;
+    if (deadline.tv_nsec >= 1000000000) {
+        ++deadline.tv_sec;
+        deadline.tv_nsec -= 1000000000;
+    }
+    pthread_mutex_lock(&s.mu);
+    while (!s.registered && pthread_cond_timedwait(&s.cond, &s.mu, &deadline) == 0) {
+    }
+    CHECK(!s.registered);
+    s.release = 1;
+    pthread_cond_broadcast(&s.cond);
+    pthread_mutex_unlock(&s.mu);
+    pthread_join(sampler, NULL);
+    pthread_join(takeover, NULL);
+    CHECK(s.new_slot == 0);
+    CHECK(closed_times(10) == 1 && closed_times(20) == 1);
+    tracker_release(duplicate, 11);
+    pthread_cond_destroy(&s.cond);
+    pthread_mutex_destroy(&s.mu);
+}
+
+/* The holder may resume sending while the duplicate waits for its sample. */
+static void test_takeover_rechecks_age_after_waiting_for_sample(void) {
+    reset();
+    blocked_sample_t s = {.mu = PTHREAD_MUTEX_INITIALIZER, .cond = PTHREAD_COND_INITIALIZER};
+    s.slot = start_session(10);
+    CHECK(tracker_acquire_stream(s.slot, "camera1/main") == 0);
+    g_now += DUPLICATE_TAKEOVER_STALE_MS;
+    int duplicate = start_session(11);
+    s.new_slot = duplicate;
+    g_holder_slot = s.slot;
+    g_on_sleep = holder_keeps_sending;
+    pthread_t sampler, takeover;
+    CHECK(pthread_create(&sampler, NULL, sampling_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.entered)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    CHECK(pthread_create(&takeover, NULL, takeover_thread, &s) == 0);
+    pthread_mutex_lock(&s.mu);
+    while (!s.started)
+        pthread_cond_wait(&s.cond, &s.mu);
+    pthread_mutex_unlock(&s.mu);
+    struct timespec deadline;
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_nsec += 100000000;
+    if (deadline.tv_nsec >= 1000000000) {
+        ++deadline.tv_sec;
+        deadline.tv_nsec -= 1000000000;
+    }
+    pthread_mutex_lock(&s.mu);
+    while (!s.registered && pthread_cond_timedwait(&s.cond, &s.mu, &deadline) == 0) {
+    }
+    CHECK(!s.registered);
+    record_stream_input_progress(s.slot);
+    s.release = 1;
+    pthread_cond_broadcast(&s.cond);
+    pthread_mutex_unlock(&s.mu);
+    pthread_join(sampler, NULL);
+    pthread_join(takeover, NULL);
+    CHECK(s.new_slot == -1);
+    CHECK(closed_times(10) == 0);
+    tracker_release(duplicate, 11);
+    tracker_release(s.slot, 10);
+    pthread_cond_destroy(&s.cond);
+    pthread_mutex_destroy(&s.mu);
 }
 
 /* ---- sockets are closed exactly once ---- */
@@ -430,6 +667,10 @@ int main(void) {
     test_a_session_that_never_claimed_releases_cleanly();
     test_a_read_says_which_sockets_are_still_tracked();
     test_no_socket_can_be_taken_during_a_read();
+    test_a_blocked_sample_does_not_block_registration();
+    test_shutdown_waits_for_a_sample_before_closing();
+    test_takeover_waits_for_the_holders_sample();
+    test_takeover_rechecks_age_after_waiting_for_sample();
     test_each_socket_is_closed_by_exactly_one_taker();
     test_shutdown_closes_every_socket_once();
     free(g_snap);
