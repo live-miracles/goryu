@@ -163,14 +163,27 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - If libsrt cannot install the hook at startup, Goryu logs
   `srt_listen_callback: ...` and runs without these lines.
 
-A fail2ban filter (`/etc/fail2ban/filter.d/goryu.conf`):
+A fail2ban filter for a systemd journal (`/etc/fail2ban/filter.d/goryu.conf`):
+
+```
+[Definition]
+failregex = ^\s*\S+ goryu\[\d+\]: \[\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}\] Rejected handshake peer=<HOST>:\d+ reason=(?:passphrase|encryption) streamid=
+journalmatch = _SYSTEMD_UNIT=goryu.service
+```
+
+Use `backend = systemd` in the jail. This assumes the service is named
+`goryu.service` and its journal entries have the syslog identifier `goryu`;
+adjust those names if your service uses different ones. For a plain log file
+containing Goryu's timestamped output, use a file backend and this filter instead:
 
 ```
 [Definition]
 failregex = ^\W*Rejected handshake peer=<HOST>:\d+ reason=(passphrase|encryption) streamid=
 ```
 
-Keep the `^`. The streamid is written by whoever connects and can contain text that
+Fail2ban's journal backend supplies the host and identifier before Goryu's own
+timestamp; the file backend removes the timestamp before applying the expression.
+Keep the `^` in either filter. The streamid is written by whoever connects and can contain text that
 looks like a whole line; a caller libsrt rejects for another reason (`reason=other`)
 needs no passphrase and could otherwise get any address banned. Only the start of the
 line is Goryu's own.
