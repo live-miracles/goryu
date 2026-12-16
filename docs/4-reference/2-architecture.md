@@ -43,8 +43,9 @@ ignore it. The tracker alone decides who holds a streamid, and begins and ends t
 stream in the stream state ([ADR 0015](../adr/0015-the-tracker-decides-who-holds-a-streamid.md));
 `tracker_release` ends the stream before it frees the slot, so a session cannot end
 without doing both. The two tables are guarded by their own mutex. The tracker takes the
-stream state's while holding its own and never the other way round; the stats sampler
-holds the tracker's while it calls libsrt but takes no stream-state lock under it.
+stream state's while holding its own and never the other way round. The stats sampler
+holds a per-slot sampling gate while it calls libsrt, after checking the sockets under
+the tracker lock; socket takers acquire the gate before the tracker lock.
 
 ## Listener
 
@@ -93,7 +94,7 @@ shared session state
 ```
 
 A per-session sampler (`update_stream_srt_counters`, rate-limited to once per
-second per session) reads libsrt's counters under a lock into a plain sample.
+second per session) reads libsrt's counters under its slot's sampling gate into a plain sample.
 `telemetry_apply` then turns the sample into the stream's state under the stream
 state's lock, and the status thread copies that state and writes the JSON from the
 copy. The sampler runs on the session thread itself, so the status thread

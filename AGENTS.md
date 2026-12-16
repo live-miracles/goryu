@@ -107,7 +107,7 @@ Navigation only; correct an entry when a change makes it stale.
   once-a-second sampling throttle. Its functions ignore a slot that holds no stream.
   Unit-tested with the log and clock stubbed.
 - `src/stats.c` - the libsrt side of telemetry: reads counters inside
-  `tracker_read_sockets` (the tracker lock held) into a plain `stats_sample_t` and applies no rule.
+  `tracker_read_sockets` (the slot's sampling gate held) into a plain `stats_sample_t` and applies no rule.
 - `src/telemetry.c` - the rules that turn a sample into what the status API reports
   (which values are valid, totals only move forward, group latency, bonded leg
   join/leave); pure and unit-tested ([ADR 0014](docs/adr/0014-telemetry-rules-are-pure-and-libsrt-is-read-in-one-place.md)).
