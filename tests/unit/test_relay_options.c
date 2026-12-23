@@ -238,7 +238,39 @@ static void test_the_publish_hook_comes_from_the_config_file_only(void) {
     remove(path);
 }
 
+static void test_reader_port_serves_and_has_no_downstream(void) {
+    relay_options_t o;
+    char err[512];
+    char path[] = "/tmp/goryu-options-XXXXXX";
+    FILE *f = fdopen(mkstemp(path), "w");
+    fprintf(f, "{\"input_host\":\"0.0.0.0\",\"input_port\":10081,\"status_port\":9000,"
+               "\"passphrase\":\"input-pass-123\",\"reader_port\":10008,"
+               "\"publish_hook\":\"http://10.0.1.9/ask\"}");
+    fclose(f);
+    CHECK(parse_file(path, NULL, &o, err) == 0);
+    CHECK_STR(err, "");
+    CHECK(o.reader_port == 10008);
+    CHECK_STR(o.out_host, "");
+    CHECK(o.out_port == 0);
+    CHECK_STR(o.out_query, "");
+    /* the rest of the config still counts */
+    CHECK(o.in_port == 10081 && o.status_port == 9000);
+    CHECK(strstr(o.in_query, "passphrase=input-pass-123"));
+    CHECK_STR(o.hook_host, "10.0.1.9");
+    remove(path);
+
+    const char *forward = write_config("\"passphrase\":\"\"", "");
+    CHECK(parse_file(forward, NULL, &o, err) == 0);
+    CHECK(o.reader_port == 0);
+    remove(forward);
+    /* the two-URI form only forwards */
+    CHECK(parse_uris("srt://0.0.0.0:10081?reader_port=10008", "srt://127.0.0.1:10080", NULL, &o,
+                     err) == 0);
+    CHECK(o.reader_port == 0);
+}
+
 int main(void) {
+    test_reader_port_serves_and_has_no_downstream();
     test_a_config_file_gives_the_listener_and_the_downstream();
     test_the_passphrases_reach_their_own_side_only();
     test_unknown_keys_are_passed_on_for_a_warning();

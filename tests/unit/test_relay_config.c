@@ -786,7 +786,65 @@ static void test_parse_http_url(void) {
     CHECK(parse_http_url("http://hook?abc", host, sizeof host, &port, small, sizeof small) == -1);
 }
 
+/* ---- reader_port: serve instead of forward ---- */
+
+#define SERVE_KEYS "\"input_host\":\"a\",\"input_port\":1,\"status_port\":3,\"passphrase\":\"\""
+
+static void test_reader_port_replaces_the_output_keys(void) {
+    file_config_t cfg;
+    char err[256] = "";
+    CHECK(parse_config_json("{" SERVE_KEYS ",\"reader_port\":10008}", &cfg, err, sizeof err) == 0);
+    CHECK(cfg.reader_port == 10008);
+    CHECK_STR(cfg.output_host, "");
+    CHECK(cfg.output_port == 0);
+
+    /* without it the relay forwards, as before */
+    CHECK(parse_with("10081", "", &cfg, err, sizeof err) == 0);
+    CHECK(cfg.reader_port == 0);
+}
+
+static void test_a_config_for_both_modes_or_neither_is_refused(void) {
+    static const struct {
+        const char *extra, *named, *also_named;
+    } cases[] = {
+        {",\"reader_port\":2,\"output_host\":\"b\",\"output_port\":4", "\"reader_port\"",
+         "\"output_host\""},
+        {",\"reader_port\":2,\"output_host\":\"b\"", "\"reader_port\"", "\"output_host\""},
+        {",\"reader_port\":2,\"output_port\":4", "\"reader_port\"", "\"output_port\""},
+        {",\"output_passphrase\":\"\",\"reader_port\":2", "\"reader_port\"",
+         "\"output_passphrase\""},
+        {"", "\"reader_port\"", "\"output_host\""},
+        {",\"output_passphrase\":\"\"", "\"reader_port\"", "\"output_host\""},
+        /* half of the forwarding keys: the other half is what is missing */
+        {",\"output_host\":\"b\"", "\"output_port\"", ""},
+        {",\"output_port\":4", "\"output_host\"", ""},
+    };
+    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
+        char json[512], err[256] = "";
+        file_config_t cfg;
+        snprintf(json, sizeof json, "{" SERVE_KEYS "%s}", cases[i].extra);
+        CHECK(parse_config_json(json, &cfg, err, sizeof err) == -1);
+        CHECK(strstr(err, cases[i].named) != NULL);
+        CHECK(strstr(err, cases[i].also_named) != NULL);
+    }
+}
+
+static void test_reader_port_is_a_port_of_its_own(void) {
+    static const char *bad[] = {"0",    "65536",   "-1", "\"10008\"",
+                                "null", "10008.5", "1" /* the input's: both would bind it */};
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        char json[512], err[256] = "";
+        file_config_t cfg;
+        snprintf(json, sizeof json, "{" SERVE_KEYS ",\"reader_port\":%s}", bad[i]);
+        CHECK(parse_config_json(json, &cfg, err, sizeof err) == -1);
+        CHECK(strstr(err, "\"reader_port\"") != NULL);
+    }
+}
+
 int main(void) {
+    test_reader_port_replaces_the_output_keys();
+    test_a_config_for_both_modes_or_neither_is_refused();
+    test_reader_port_is_a_port_of_its_own();
     test_valid_config();
     test_pretty_printed_config();
     test_key_order_and_whitespace_do_not_matter();

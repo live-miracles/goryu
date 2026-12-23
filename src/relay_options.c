@@ -34,7 +34,8 @@ static int check_uri_passphrase(const char *query, const char *which, char *err,
     return 0;
 }
 
-/* The SRT URIs of a config file: the listener's and the downstream's. */
+/* The SRT URIs of a config file: the listener's and the downstream's, "" when the relay
+ * serves readers. */
 static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, char *out_uri,
                                  size_t out_sz, relay_options_t *opts, char *err, size_t err_sz) {
     file_config_t cfg;
@@ -42,9 +43,11 @@ static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, c
     if (load_config_file(path, &cfg, reason, sizeof reason) < 0) {
         return fail(err, err_sz, "Bad config file %s: %s", path, reason);
     }
+    opts->reader_port = cfg.reader_port;
+    out_uri[0] = '\0';
     if (build_srt_uri(in_uri, in_sz, cfg.input_host, cfg.input_port, cfg.passphrase, 1) != 0 ||
-        build_srt_uri(out_uri, out_sz, cfg.output_host, cfg.output_port, cfg.output_passphrase,
-                      0) != 0) {
+        (!cfg.reader_port && build_srt_uri(out_uri, out_sz, cfg.output_host, cfg.output_port,
+                                           cfg.output_passphrase, 0) != 0)) {
         return fail(err, err_sz, "Bad config file %s: failed to build SRT URI", path);
     }
     if (cfg.publish_hook[0] &&
@@ -96,15 +99,15 @@ int parse_relay_options(int argc, char *argv[], const char *status_port_env, rel
                   &opts->in_port, opts->in_query, sizeof opts->in_query) < 0) {
         return fail(err, err_sz, "Bad input URI: %s", in_redacted);
     }
-    if (parse_uri(out_uri, out_scheme, sizeof out_scheme, opts->out_host, sizeof opts->out_host,
-                  &opts->out_port, opts->out_query, sizeof opts->out_query) < 0) {
-        return fail(err, err_sz, "Bad output URI: %s", opts->out_uri_redacted);
-    }
     if (strcmp(in_scheme, "srt") != 0) return fail(err, err_sz, "Input URI must use srt://");
-    if (strcmp(out_scheme, "srt") != 0) return fail(err, err_sz, "Output URI must use srt://");
-    if (check_uri_passphrase(opts->in_query, "input", err, err_sz) < 0 ||
-        check_uri_passphrase(opts->out_query, "output", err, err_sz) < 0) {
-        return -1;
+    if (check_uri_passphrase(opts->in_query, "input", err, err_sz) < 0) return -1;
+    if (!opts->reader_port) {
+        if (parse_uri(out_uri, out_scheme, sizeof out_scheme, opts->out_host, sizeof opts->out_host,
+                      &opts->out_port, opts->out_query, sizeof opts->out_query) < 0) {
+            return fail(err, err_sz, "Bad output URI: %s", opts->out_uri_redacted);
+        }
+        if (strcmp(out_scheme, "srt") != 0) return fail(err, err_sz, "Output URI must use srt://");
+        if (check_uri_passphrase(opts->out_query, "output", err, err_sz) < 0) return -1;
     }
 
     if (status_port_env && status_port_env[0]) {
