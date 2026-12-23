@@ -13,6 +13,8 @@
  *   publishers   publisher runs seen, and first / last message number of the newest
  *   late_starts  runs whose first message was not number 0
  *   missing      message numbers skipped within a run
+ *   lost_run, lost_from, lost_to   the newest gap: which run seen (1 is the first), and the
+ *                message numbers on both sides of it
  *   disordered   messages that came twice or out of order
  *   bad          messages that are not whole
  *   max_pause_ms longest time between two messages of the same run
@@ -53,6 +55,8 @@ typedef struct reader {
     int read_events; /* what it is watched for */
     double connected_at, closed_at, last_at, max_pause, max_delay;
     long long messages, publishers, late_starts, missing, disordered, bad;
+    long long lost_run;
+    uint64_t lost_from, lost_to;
     uint64_t publisher, first, last;
 } reader_t;
 
@@ -116,13 +120,15 @@ static void write_report(void) {
         fprintf(f,
                 "%s{\"reader\":%d,\"port\":%d,\"state\":\"%s\",\"frozen\":%s,\"closed_ms\":%.0f,"
                 "\"messages\":%lld,\"publishers\":%lld,\"first\":%llu,\"last\":%llu,"
-                "\"late_starts\":%lld,\"missing\":%lld,\"disordered\":%lld,\"bad\":%lld,"
+                "\"late_starts\":%lld,\"lost_run\":%lld,\"lost_from\":%llu,\"lost_to\":%llu,"
+                "\"missing\":%lld,\"disordered\":%lld,\"bad\":%lld,"
                 "\"max_pause_ms\":%.0f,\"max_delay_ms\":%.0f}",
                 i ? ",\n" : "", i, r->port, r->state, r->frozen ? "true" : "false",
                 r->closed_at ? (r->closed_at - r->connected_at) * 1000 : 0, r->messages,
                 r->publishers, (unsigned long long)r->first, (unsigned long long)r->last,
-                r->late_starts, r->missing, r->disordered, r->bad, r->max_pause * 1000,
-                r->max_delay * 1000);
+                r->late_starts, r->lost_run, (unsigned long long)r->lost_from,
+                (unsigned long long)r->lost_to, r->missing, r->disordered, r->bad,
+                r->max_pause * 1000, r->max_delay * 1000);
     }
     fputs("]\n", f);
     fclose(f);
@@ -152,7 +158,12 @@ static void check_message(reader_t *r, const unsigned char *buf, int len) {
             ++r->disordered;
             return;
         }
-        r->missing += (long long)(number - r->last - 1);
+        if (number != r->last + 1) {
+            r->missing += (long long)(number - r->last - 1);
+            r->lost_run = r->publishers;
+            r->lost_from = r->last;
+            r->lost_to = number;
+        }
         if (t - r->last_at > r->max_pause) r->max_pause = t - r->last_at;
     }
     r->last = number;
@@ -236,6 +247,8 @@ int main(int argc, char **argv) {
     if (pthread_create(&reporter, NULL, report_main, (void *)report) != 0) return 2;
 
     srt_startup();
+    /* libsrt writes an error for every packet a frozen reader has no room for. */
+    srt_setloglevel(LOG_CRIT);
     int ep = srt_epoll_create();
     /* A frozen reader is still watched for its end. */
     const int until_closed = SRT_EPOLL_ERR, readable = SRT_EPOLL_IN | SRT_EPOLL_ERR;

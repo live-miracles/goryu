@@ -135,7 +135,8 @@ libsrt's send buffer as its queue, so a slow one loses its own packets and nobod
   (`tlpktdrop=0`); that counts as losing packets too.
 - **Frozen.** A reader process that is stopped answers nothing, and libsrt drops the connection
   after 5 s (`reason=disconnected`). One that runs but no longer reads first fills its own
-  receive buffer (8192 packets by default, about 9 s at 10 Mbit/s) and only then becomes too slow.
+  receive buffer (8192 packets by default, about 9 s at 10 Mbit/s) and only then becomes too slow,
+  so at that rate it is closed after about 20 s.
 - **Limit.** 512 readers in total, in a table of their own, so they never take a publisher's
   place. One more is accepted and closed at once.
 
@@ -159,6 +160,32 @@ Reader refused peer=127.0.0.1:40113 reason=limit streamid=camera1/main
 The limits are checked twice a second, so a reader is closed up to a second or two after them.
 While a reader is attached, the [status API](../4-reference/1-status-api.md#serve-mode) shows
 what it was sent and what it lost.
+
+### How many readers
+
+**100 readers on one stream is what is tested.** The
+[load test](../4-reference/3-development.md#tests) serves a 10 Mbit/s stream to 99 healthy
+readers and a frozen one for over ten minutes, while 2000 more come and go and the publisher
+reconnects or is taken over nine times. On a laptop (Intel i5-10210U, 8 threads), with bonded and
+with plain input:
+
+| | |
+|---|---|
+| Lost by the healthy readers | nothing |
+| CPU of Goryu | 1.4 cores on average, 1.55 in the busiest second |
+| Memory | about 100 MB, and 220 MB at most after a takeover |
+| Threads | 10 to 14, whatever the number of readers |
+
+- **The limit is the total rate, not the 512 places.** libsrt sends to all readers, of all
+  streams, from one thread. On that laptop it was busy at about 1.2 Gbit/s in total (120 readers
+  at 10 Mbit/s); at 1.6 Gbit/s every reader of every stream lost packets. Smaller packets
+  than the usual 1316 bytes lower the limit, since the cost is per packet. Watch that thread
+  (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
+- **A takeover comes as a burst.** What the new publisher sent while it waited for the
+  stream, up to 5 s, goes to the readers all at once. With about 100 readers at 10 Mbit/s,
+  a burst of up to 2 s arrived whole or nearly so (at most 126 packets missing); of 4.5 s about 2 s was
+  lost. The readers of another stream lost nothing. The burst also sets the memory: a
+  reader's buffer keeps the size it reached, up to about 6 MB each in that case.
 
 ## Silent publishers
 

@@ -12,7 +12,8 @@
 # change, are built the same way, and so is tests/e2e/reader_client.c, which opens many
 # readers on a relay in serve mode and checks what each one receives.
 #
-#   bash scripts/test-e2e.sh [scenario ...]    (default: all)
+#   bash scripts/test-e2e.sh [scenario ...]    (default: all but the load test, which
+#                                               scripts/test-load.sh runs)
 #
 # Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the programs in tests/e2e/.
 # GORYU_PATH, GORYU_LIB_DIR, BONDED_CALLER_PATH and E2E_BASE_PORT override the binary,
@@ -1643,6 +1644,140 @@ scenario_serve_churn() {
     check "threads did not grow (before $threads_before, after $(threads "$GPID"))" \
         test "$(threads "$GPID")" -le "$threads_before"
 }
+
+# The load test, run by scripts/test-load.sh and not by default. 99 healthy readers and a frozen
+# one on a 10 Mbit/s stream for LOAD_SECONDS, while its publisher is replaced about once a
+# minute (it leaves, it vanishes, it falls silent and is taken over) and 10 more readers come and
+# go all the time. A frozen reader is closed as too slow, so another one takes its place.
+#
+# A new publisher comes 4 s after the old one stopped, so what it sends while it waits for the
+# stream is about a second. More of that is a burst that 100 readers cannot all be sent within
+# libsrt's drop limit (docs/3-operations/1-reliability.md#how-many-readers), and then losses
+# would have to be excused here. As it is, no message may be missing at all.
+
+frozen_readers() { # frozen_readers <name>: runs until killed
+    while :; do
+        rm -f "$WORK/$1.json"
+        LD_LIBRARY_PATH="$LIB_DIR" "$READER_CLIENT" --port "$OUT" --streamid demo/key \
+            --report "$WORK/$1.json" --freeze 1 >>"$WORK/reader.log" 2>&1 &
+        trap "kill -KILL $!; exit" TERM
+        until jq -e '.[0].state != "open"' "$WORK/$1.json" >/dev/null 2>&1; do sleep 0.5; done
+        kill -KILL "$!"
+        wait "$!"
+    done 2>/dev/null
+}
+# One line a second: time in us, CPU ticks used, resident kB, threads.
+sample_process() { # sample_process <pid> <file>
+    local stat rss at
+    while read -ra stat <"/proc/$1/stat"; do
+        at="$EPOCHREALTIME"
+        rss="$(awk '/^VmRSS/ {print $2}' "/proc/$1/status")"
+        echo "${at/[.,]/} $((stat[13] + stat[14])) $rss ${stat[19]}"
+        sleep 1
+    done >"$2" 2>/dev/null
+}
+usage_summary() { # usage_summary <samples>: CPU in % of one core
+    awk -v hz="$(getconf CLK_TCK)" '
+        NR == 1 { t0 = $1; c0 = $2 }
+        NR > 1 { cpu = ($2 - c) / hz / ($1 - t) * 1e8; if (cpu > peak) peak = cpu }
+        { t = $1; c = $2; if ($3 > rss) rss = $3; if ($4 > threads) threads = $4 }
+        END { printf "%d s, CPU %.0f %% of a core on average and %.0f %% in the busiest second, at most %.0f MB and %d threads\n",
+              (t - t0) / 1e6, (c - c0) / hz / (t - t0) * 1e8, peak, rss / 1024, threads }' "$1"
+}
+readers_listed() { status_has "$ALL_READERS | length == $1"; } # readers_listed <n>
+packets_received() { # over all sessions of demo/key that have ended
+    sed -n 's/.*Connection closed .*streamid=demo\/key .*packets_received=\([0-9]*\)$/\1/p' "$WORK/g.log" |
+        awk '{ n += $1 } END { print n + 0 }'
+}
+largest() { # largest <"kB threads">...: the largest of each
+    printf '%s\n' "$@" | awk '{ if ($1 > a) a = $1; if ($2 > b) b = $2 } END { print a, b }'
+}
+sessions_ended() { log_count_is "$1" "Connection closed .*streamid=demo/key" "$WORK/g.log"; }
+
+serve_load() { # serve_load <plain|bonded>
+    local kind="$1" seconds="${LOAD_SECONDS:-600}" run_seconds="${LOAD_RUN_SECONDS:-60}"
+    # Messages of 1316 bytes, as encoders send: what a reader costs is per packet.
+    local NUMBERED_RATE=10000 per_run=$((run_seconds * 950))
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    sample_process "$GPID" "$WORK/usage.log" &
+    PIDS+=("$!")
+    start_readers healthy demo/key --count 99
+    frozen_readers frozen &
+    local frozen="$!"
+    PIDS+=("$frozen")
+
+    local start=$SECONDS runs=0 churned=0 old="" how=leaves run_start cycle rss threads
+    local marks=()
+    # Ends with a publisher that leaves, so the last message is known to have arrived.
+    while ((SECONDS - start < seconds || runs < 7)) || [[ "$how" != vanishes ]]; do
+        run_start=$SECONDS
+        case "$how" in # how this publisher will end
+        leaves) start_numbered "$kind" demo/key "$per_run" --full 1 ;;
+        vanishes) start_numbered "$kind" demo/key 0 --full 1 ;;
+        silent) start_numbered "$kind" demo/key "$per_run" --full 1 --hold 60 ;;
+        esac
+        runs=$((runs + 1))
+        # Half leave politely, half vanish. The last ones are gone well before the run ends.
+        cycle=0
+        while ((SECONDS - run_start < run_seconds - 15)); do
+            start_readers churn demo/key --count 10
+            sleep 2
+            readers_are churn '.messages > 0' &>/dev/null && churned=$((churned + 10))
+            kill -$((cycle++ % 2 ? 9 : 15)) "$READER_PID"
+            { wait "$READER_PID"; } 2>/dev/null
+            rm -f "$WORK/churn.json"
+        done
+        [[ -z "$old" ]] || { kill -KILL "$old"; wait "$old"; } 2>/dev/null
+        old=""
+        # The same state in every run: a live stream, 99 healthy readers, a frozen one.
+        check "run $runs, publisher $how: only the 100 readers are left" wait_for 10 readers_listed 100
+        rss="$(awk '/^VmRSS/ {print $2}' "/proc/$GPID/status")"; threads="$(threads "$GPID")"
+        marks+=("$rss $threads")
+        echo "  after $((SECONDS - start)) s and $churned readers that came and went: $((rss / 1024)) MB, $threads threads"
+        case "$how" in
+        leaves)
+            check "its last message is sent" exited_within "$PUB_PID" "$run_seconds"
+            how=vanishes ;;
+        vanishes)
+            while ((SECONDS - run_start < run_seconds)); do sleep 0.2; done
+            { kill -KILL "$PUB_PID"; wait "$PUB_PID"; } 2>/dev/null
+            sleep 4 # an encoder that restarts; libsrt has not given up on the old one yet
+            how=silent ;;
+        silent)
+            check "its last message arrives" wait_for "$run_seconds" readers_are healthy ".last == $((per_run - 1))"
+            old="$PUB_PID"
+            sleep 4 # the next one waits the rest of the 5 s after which this one is stale
+            how=leaves ;;
+        esac
+    done
+    kill "$frozen"
+    check "every publisher's session has ended" wait_for 10 sessions_ended "$runs"
+    sleep 1 # the readers' latency, and the report's interval
+
+    local received; received="$(packets_received)"
+    check "each of the 99 healthy readers got all $received messages the relay received, from $runs publishers" \
+        readers_are healthy "$WHOLE and .state == \"open\" and .late_starts == 0 and .publishers == $runs and .messages == $received"
+    check "there was a takeover" log_has "Duplicate publisher takeover for stale streamid=demo/key" "$WORK/g.log"
+    check "readers came and went" test "$churned" -gt 0
+    check "no session or reader was refused, and none failed" log_lacks "refused\|rejected\|_failed\|_error" "$WORK/g.log"
+    check "frozen readers were closed as too slow" log_has "Reader closed .*reason=too_slow" "$WORK/g.log"
+    # A publisher that takes over has sent for about a second before it is served, and the
+    # readers' send buffers keep the size that takes. So the first takeover raises the memory for
+    # good, by design, and it is in the first half; a leak would go on in the second.
+    local half=$(((runs + 1) / 2)) first last
+    first=($(largest "${marks[@]:0:half}")); last=($(largest "${marks[@]:half}"))
+    check "threads did not grow (${first[1]} in the first half, ${last[1]} in the second)" \
+        test "${last[1]}" -le "${first[1]}"
+    check "memory did not grow ($((first / 1024)) MB in the first half, $((last / 1024)) MB in the second)" \
+        test "$last" -le $((first + first / 10))
+
+    echo "  relay: $(usage_summary "$WORK/usage.log")"
+    echo "  healthy readers: longest time from sending to reading $(jq 'map(.max_delay_ms) | max' "$WORK/healthy.json") ms"
+    echo "  frozen readers closed as too slow, by age: $(sed -n 's/.*Reader closed .*reason=too_slow duration_ms=\([0-9]*\)[0-9]\{3\} .*/\1/p' "$WORK/g.log" | sort -n | uniq -c | awk '{printf "%s%d at %d s", (NR > 1 ? ", " : ""), $1, $2}')"
+}
+scenario_serve_load() { ports 65; serve_load plain; }
+scenario_bonded_serve_load() { ports 66; serve_load bonded; }
 
 # --- run --------------------------------------------------------------------
 

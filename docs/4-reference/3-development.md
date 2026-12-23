@@ -19,6 +19,7 @@ bash scripts/format.sh check # check only, as CI does
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
+bash scripts/test-load.sh    # 100 readers in serve mode, over 20 minutes; not in CI
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
 
@@ -103,6 +104,18 @@ a `streamStates` field and the pid of the process it started.
   lost, repeated, reordered, held up, cut or came from another publisher. `*serve_pauses` sends
   in bursts (`--burst`), because a bonded input could stall when its publisher paused.
   `serve_ffmpeg` has ffmpeg on both ends.
+- **Load test** (`scripts/test-load.sh`, not in CI). Runs two scenarios that `test-e2e.sh` leaves
+  out by default, `bonded_serve_load` and `serve_load`, for over ten minutes each: a 10 Mbit/s publisher, 99
+  healthy readers and one that does not read, and ten more that come and go all the time. About once a
+  minute the publisher is replaced: it leaves, is killed, or falls silent and is taken over. A frozen
+  reader is closed as too slow after about 20 s and the next one takes its place. It
+  fails when a healthy reader misses any message the relay received, or when memory or threads
+  are higher in the second half of the run than in the first (10 % is allowed for memory). It
+  prints the CPU and memory used without judging them; the last figures are in
+  [Reliability](../3-operations/1-reliability.md#how-many-readers), so update those after a
+  run that changes them. Its messages are 1316 bytes, as encoders send (`--full 1`): the load is per packet, and
+  the varying ones of the other scenarios are 1.75 times as many. The readers and the
+  publisher need several cores of their own. Logs go to `objs/load/`.
 - **ThreadSanitizer, end to end.** To run the scenarios against an instrumented relay, build
   `src/*.c` with `-fsanitize=thread -g -O1` in the `goryu-dev` image (linking libsrt and
   libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.0` from the image

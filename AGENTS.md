@@ -2,11 +2,12 @@
 
 ## Project overview
 
-Goryu is a small SRT bonding relay for Linux: one C binary on
-top of libsrt 1.5.6, with a JSON config of six fields (plus an optional destination passphrase and publish hook) and a loopback JSON status
+Goryu is a small SRT bonding server for Linux: one C binary on
+top of libsrt 1.5.6, with a short JSON config and a loopback JSON status
 API. It accepts a bonded SRT socket group, or an ordinary single-link SRT
-caller, on one listener, merges the legs into one deduplicated MPEG-TS stream and
-forwards it to a downstream SRT server under the same `streamid`.
+caller, on one listener and merges the legs into one deduplicated MPEG-TS stream. A process
+then either forwards every stream to a downstream SRT server under the same `streamid`
+(forward mode) or serves it to SRT readers on its own host (serve mode, `reader_port`).
 
 It is a standalone project, and it is also the bonded-SRT ingress of
 [Bunryu](https://github.com/live-miracles/bunryu), which pins a release,
@@ -116,9 +117,10 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
 - `bash scripts/test-unit.sh` - no Docker, under a minute. Pure modules, under sanitizers.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds and starts the binary from `goryu.json`.
 - `E2E_JOBS=4 bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker) - the relay with real
-  publishers and downstreams. One scenario at a time it comes close to a 10-minute command limit.
+  publishers, downstreams and readers. One scenario at a time it comes close to a 10-minute command limit.
 
-Run all three for a code change. Rules:
+Run all three for a code change. A change to how packets reach readers also needs the load test,
+`bash scripts/test-load.sh`, which takes over 20 minutes and is not in CI. Rules:
 
 - For a bug fix, write the failing test first and confirm it fails for the right
   reason (the passphrase bugs were pinned this way: red against the old binary,

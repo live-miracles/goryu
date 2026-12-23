@@ -16,7 +16,7 @@
  *                 [--flap-leg INDEX --flap-interval SECONDS --flap-toggles N]
  *                 [--type broadcast|backup|plain] [--weights W,W,...]
  *                 [--sequence KBPS] [--messages N] [--hold SECONDS]
- *                 [--burst N --pause SECONDS]
+ *                 [--burst N --pause SECONDS] [--full 1]
  *
  * --type backup sends a main/backup group: the leg with the highest weight (from
  * --weights, one per leg in --locals order) carries the stream and the others stay
@@ -30,6 +30,7 @@
  * --messages messages (default: until killed), then keeps the connection up for --hold
  * seconds without sending: one second lets the last messages arrive, more makes the
  * publisher stale. With --burst it sends nothing for --pause seconds after every N messages.
+ * --full 1 makes every message 1316 bytes, as real encoders do, instead of varying the length.
  *
  * --flap-leg closes the leg, then reconnects it, then closes it again, every
  * --flap-interval seconds, N times in all: a link that keeps going up and down.
@@ -158,6 +159,7 @@ int main(int argc, char **argv) {
     double hold = 1;
     long long burst = 0;
     double pause_s = 0;
+    int full = 0;
 
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *k = argv[i];
@@ -202,6 +204,8 @@ int main(int argc, char **argv) {
             burst = atoll(v);
         else if (!strcmp(k, "--pause"))
             pause_s = atof(v);
+        else if (!strcmp(k, "--full"))
+            full = atoi(v);
         else {
             fprintf(stderr, "bonded_caller: unknown option %s\n", k);
             return 2;
@@ -322,8 +326,9 @@ int main(int argc, char **argv) {
             if (burst > 0 && sent > 0 && sent % burst == 0) due += pause_s;
             double wait = due - now_s();
             if (wait > 0) usleep((useconds_t)(wait * 1e6));
-            n = (size_t)numbered_ts_write((unsigned char *)buf, run, (uint64_t)sent,
-                                          numbered_ts_now(), &cc);
+            n = (size_t)numbered_ts_write((unsigned char *)buf,
+                                          numbered_ts_packets((uint64_t)sent, full), run,
+                                          (uint64_t)sent, numbered_ts_now(), &cc);
             due += (double)n * 8 / 1000 / sequence_kbps;
         } else {
             n = fread(buf, 1, sizeof buf, stdin);

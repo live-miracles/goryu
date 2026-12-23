@@ -30,7 +30,7 @@ A relay may be carrying a live stream. Look, don't touch.
 |---|---|
 | Status API | `http://127.0.0.1:<status_port>/status` (8081 by default) |
 | Process logs | stdout/stderr, so journald under the unit that runs it (`goryu.service` in the install docs and in Bunryu) |
-| Config | the path given on the command line (six keys and the optional `output_passphrase` and `publish_hook`); holds the passphrase(s), and the hook's URL may hold a token |
+| Config | the path given on the command line (six keys and the optional `output_passphrase` and `publish_hook`; `reader_port` instead of the output keys means [serve mode](../../docs/2-usage/1-configuration.md#serving-readers)); holds the passphrase(s), and the hook's URL may hold a token |
 | Version | `LD_LIBRARY_PATH=<dir>/lib <dir>/bin/goryu --version`; compare with the latest tag |
 
 ## Recipes
@@ -43,6 +43,9 @@ sudo journalctl -u goryu.service --since '-1 hour' --no-pager | tail -100 | cut 
 curl -s http://127.0.0.1:8081/status | jq -c '.streamStates[] |
   {streamId, inputActive, outputConnected, retryFailures, lastError,
    bonded: .input.bonded, legs: (.input.legs | length)}'
+
+# serve mode: the readers of each stream, and those waiting for a publisher
+curl -s http://127.0.0.1:8081/status | jq -c '(.streamStates[] | {streamId, readers}), {waitingReaders}'
 
 # per-leg view of one bonded stream (a failed leg is absent, not "broken")
 curl -s http://127.0.0.1:8081/status | jq -c --arg s 'camera1/main' \
@@ -62,7 +65,7 @@ recently (a new `startedAtMs` or pid versus what the user remembers).
 Log lines the relay writes (`key=value`, local time of the host):
 `Accepted plain SRT source` / bonded accept, `Output publish retry ... failures=N
 retry_ms=N`, `srt_connect failed ... error=...`, `Duplicate publisher rejected` /
-`takeover`, `Connection closed ... reason=... duration_ms=... bytes_forwarded=...`,
+`takeover`, `Connection closed ... reason=... duration_ms=... bytes_forwarded=...` (`bytes_received` in serve mode),
 and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
 
 | Symptom | Look at |
@@ -71,6 +74,8 @@ and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
 | Encoder disconnected right after `Accepted ...` | `Publisher refused ... reason=hook_refused status=N` (the publish hook said no) or `reason=hook_failed error=...` (the hook is down or slow, and every new publisher is refused) |
 | Reconnect loop every few seconds | `Connection closed ... reason=` and `duration_ms`; a downstream that accepts then rejects shows up as backoff, not a tight loop |
 | New encoder can't take over a stream | `Duplicate publisher rejected`: the old session was still sending within the last 5 s |
+| A reader gets nothing or was disconnected (serve mode) | `Reader joined ... publisher=no`, `Reader closed ... reason=`, `Reader refused ... reason=` ([meanings](../../docs/3-operations/1-reliability.md#readers)); its `packetsDropped` growing means it does not keep up |
+| All readers of all streams lose packets (serve mode) | the CPU of Goryu's busiest thread (`top -H`): [one thread sends to all readers](../../docs/3-operations/1-reliability.md#how-many-readers) |
 | One leg missing | `input.legs` shorter than before; the leg's link is down or libsrt dropped it within a second |
 | High loss on a leg | that leg's `recvLossTotal`, `retransTotal`, `rttMs`, `belatedTotal`; group-level loss fields are null by design |
 | Bad passphrase | `Rejected handshake peer=... reason=passphrase|encryption` names the caller ([format](../../docs/3-operations/1-reliability.md#rejected-handshakes)); `reason=encryption` also means a caller sent a passphrase to a Goryu with an empty one; redact the peer and streamid before writing it down |

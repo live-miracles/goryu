@@ -100,15 +100,19 @@ ffmpeg -i "srt://127.0.0.1:10008?mode=caller&transtype=live&streamid=camera1/mai
 - `reader_port` together with `output_host`, `output_port` or `output_passphrase`, neither of
   the two modes, or a `reader_port` equal to `input_port` stops Goryu at startup with an error
   that names the keys. The two-URI command line only forwards.
+- [100 readers on one stream](../3-operations/1-reliability.md#how-many-readers) is what is
+  tested.
 - The latency is libsrt's 120 ms, or more if the reader asks for more.
 - The status API [lists the readers](../4-reference/1-status-api.md#serve-mode).
+
+[ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md) has the reasons.
 
 ## Streamid routing
 
 Goryu does not interpret the `streamid`. It keys that stream's state on it and copies
-it verbatim onto the downstream connection. One listener can therefore serve many
+it verbatim onto the downstream connection, or matches it with that of the readers. One listener can therefore serve many
 logical streams, each landing on whatever the downstream does with that streamid (for
-example, the downstream's publish hook checking it as a stream key).
+example, the downstream's publish hook checking it as a stream key) or going to its readers.
 
 Without a [publish hook](#publish-hook) Goryu accepts any streamid from a caller that
 passes the passphrase. If the downstream then refuses it, the encoder still looks

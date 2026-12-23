@@ -1,10 +1,11 @@
 # Goryu
 
-A small SRT bonding relay for Linux. An encoder sends one stream over several network
+A small SRT bonding server for Linux. An encoder sends one stream over several network
 links as a bonded SRT group; Goryu accepts the group on one port, merges the legs into a
 single deduplicated stream, and forwards ordinary SRT to your server under the same
 `streamid`. SRS, MediaMTX and Restreamer's engine reject a bonded group on their own;
-Goryu sits in front of them.
+Goryu sits in front of them. Or, with `reader_port` instead of the two `output_` keys, it
+serves the streams itself to SRT readers on the same host.
 
 ## Run
 

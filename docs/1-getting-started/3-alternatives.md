@@ -1,13 +1,14 @@
 # Alternatives
 
 Goryu does one thing: terminate an SRT bonding group (libsrt socket groups) and
-forward ordinary SRT. Whether it is the right tool depends on what your encoder
+pass it on as ordinary SRT, to a server or to readers on its own host. Whether it is the right tool depends on what your encoder
 sends and what your server accepts.
 
 | Your encoder sends | Your server | Use |
 |---|---|---|
 | A libsrt socket group (broadcast or main/backup) | Accepts bonded SRT itself (Nimble Streamer) | No relay needed |
 | A libsrt socket group | SRS, MediaMTX, datarhei Core or any plain SRT server | Goryu |
+| A libsrt socket group | None: programs on one host read the stream | Goryu in [serve mode](../2-usage/1-configuration.md#serving-readers) |
 | SRTLA | Any plain SRT server | `srtla_rec`, not Goryu |
 | A vendor bonding protocol | The vendor's receiver | Not Goryu |
 
@@ -90,6 +91,7 @@ Goryu.
   pure-Go SRT implementation with bonding modes and a listener option for groups. It
   is a library, not a relay, and it has not been tried with Goryu.
 - **Plain SRT relays** such as [voc/srtrelay](https://github.com/voc/srtrelay)
-  fan one SRT stream out to many viewers; its README does not mention bonding.
+  fan one SRT stream out to many viewers; its README does not mention bonding. Goryu's
+  serve mode does the fan-out too, but only to readers on the same host.
 - **`srt-test-live`** is libsrt's bonding test application. As a sender in our test
   it failed to create a group (see [Sending bonded SRT](../2-usage/2-sending-bonded-srt.md)).

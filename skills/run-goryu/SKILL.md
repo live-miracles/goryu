@@ -144,7 +144,8 @@ media, feed the caller a FIFO that has had one clip written and is kept open (se
 - Real network conditions on bonded links: loss, jitter, latency and a physical link
   failing. The simulated legs are loopback, so per-leg loss and retransmission are
   zero. A change to that handling needs real links.
-- Load, long soak and a real downstream with a publish hook of its own.
+- Load: `bash scripts/test-load.sh` runs 100 readers on one stream in serve mode for over ten
+  minutes per kind of input. Long soak and a real downstream with a publish hook of its own.
 - The system `ffmpeg` here is 8.x. Bunryu notes that ffmpeg 8 stalls pulling from SRS
   over SRT; this local pair (ffmpeg to Goryu to ffmpeg) did not show that, but use
   a 7.x build if you test against SRS.

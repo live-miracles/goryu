@@ -10,7 +10,7 @@ _Goryu (合流, "confluence"): many network paths, one stream._
 [![libsrt 1.5.6](https://img.shields.io/badge/libsrt-1.5.6-informational)](https://github.com/Haivision/srt)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Bonded SRT for servers that don't speak it.** SRT bonding sends one stream over several network links (two uplinks, two SIMs) so a failing link doesn't drop the stream. SRS, MediaMTX and Restreamer's engine (datarhei Core) reject a bonded SRT group. Goryu sits in front of them: it accepts the group, merges the legs into one deduplicated stream, and forwards ordinary SRT to your server under the same `streamid`. A plain single-link SRT caller works on the same port.
+**Bonded SRT for servers that don't speak it.** SRT bonding sends one stream over several network links (two uplinks, two SIMs) so a failing link doesn't drop the stream. SRS, MediaMTX and Restreamer's engine (datarhei Core) reject a bonded SRT group. Goryu sits in front of them: it accepts the group, merges the legs into one deduplicated stream, and forwards ordinary SRT to your server under the same `streamid`. Or it is the server itself: programs on the same host [read the streams from it](docs/2-usage/1-configuration.md#serving-readers) over SRT. A plain single-link SRT caller works on the same port.
 
 <p align="center"><img src=".github/assets/how-it-works.svg" alt="Without Goryu a bonded SRT group over two links is rejected by SRS, MediaMTX and Restreamer. With Goryu in between, the legs are merged and one plain SRT stream is accepted." width="900" /></p>
 
@@ -38,10 +38,11 @@ You still need a sender that implements SRT bonding: see [Sending bonded SRT](do
 
 - [Bonded and plain SRT](docs/1-getting-started/1-introduction.md) on one listener; the status API tells them apart.
 - [Streamid passthrough](docs/2-usage/1-configuration.md#streamid-routing): one listener serves many streams, each forwarded under its own streamid.
+- [Serve mode](docs/2-usage/1-configuration.md#serving-readers): instead of forwarding, let SRT readers on the same host pull the streams; one slow reader loses only its own packets.
 - [Publish hook](docs/2-usage/1-configuration.md#publish-hook) (optional): an HTTP endpoint of yours decides, per streamid, who may publish.
 - [Passphrase](docs/2-usage/1-configuration.md#passphrase) for the input and, unless you set `output_passphrase`, the downstream connection.
 - [Per-leg telemetry](docs/4-reference/1-status-api.md): RTT, loss, latency, bandwidth and buffer occupancy for every leg, plus the output connection.
-- [Built to stay up](docs/3-operations/1-reliability.md): bounded retry with backoff to the downstream, takeover of a stale publisher, and a hard cap on log volume.
+- [Built to stay up](docs/3-operations/1-reliability.md): bounded retry with backoff to the downstream, takeover of a stale publisher, readers that stay through an encoder's reconnect, and a hard cap on log volume.
 
 ## Quick start
 
@@ -68,6 +69,8 @@ Create `goryu.json`, pointing `output_port` at your server's SRT port (for examp
   "passphrase": ""
 }
 ```
+
+To read the streams from Goryu instead, replace the two `output_` keys with [`reader_port`](docs/2-usage/1-configuration.md#serving-readers).
 
 Run it, then check it is up (or use [Docker](docs/1-getting-started/2-install.md#docker)):
 
