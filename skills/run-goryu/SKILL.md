@@ -15,8 +15,9 @@ bash scripts/build-local.sh      # Docker build; writes objs/goryu and objs/lib/
 LD_LIBRARY_PATH=objs/lib objs/goryu --version      # prints VERSION, e.g. v3.2.1
 bash scripts/smoke-test.sh       # rebuilds, starts from ./goryu.json, checks /status
 bash scripts/test-unit.sh        # unit tests, no Docker
-bash scripts/test-e2e.sh         # end-to-end scenarios on spare ports (several minutes)
+E2E_JOBS=4 bash scripts/test-e2e.sh               # end-to-end scenarios on spare ports, four at a time
 bash scripts/test-e2e.sh passphrase takeover      # or just some scenarios
+E2E_KEEP=/tmp/logs bash scripts/test-e2e.sh churn # and keep their full logs
 bash scripts/format.sh check     # CI's format job (drop `check` to rewrite files)
 ```
 

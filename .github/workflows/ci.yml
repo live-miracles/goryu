@@ -50,3 +50,12 @@ jobs:
             echo "apt attempt $i failed, retrying"; sleep $((i * 5))
           done
       - run: bash scripts/test-e2e.sh
+        env:
+          E2E_JOBS: 3
+          E2E_KEEP: ${{ runner.temp }}/e2e-logs
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: e2e-logs
+          path: ${{ runner.temp }}/e2e-logs
+          if-no-files-found: ignore

@@ -14,8 +14,10 @@
 #   bash scripts/test-e2e.sh [scenario ...]    (default: all)
 #
 # Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the programs in tests/e2e/.
-# GORYU_PATH, GORYU_LIB_DIR and E2E_BASE_PORT override the binary, its libraries
-# and the first port used.
+# GORYU_PATH, GORYU_LIB_DIR, BONDED_CALLER_PATH and E2E_BASE_PORT override the binary,
+# its libraries, the bonded caller and the first port used.
+# E2E_JOBS=N runs N scenarios at a time (default 1). E2E_KEEP=<dir> keeps every
+# scenario's logs and configs in <dir>/<scenario>/.
 set -uo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,7 +25,8 @@ BIN="${GORYU_PATH:-$REPO_DIR/objs/goryu}"
 LIB_DIR="${GORYU_LIB_DIR:-$REPO_DIR/objs/lib}"
 BASE_PORT="${E2E_BASE_PORT:-24000}"
 PASSPHRASE="e2e-passphrase-0123"
-BONDED="$REPO_DIR/objs/bonded-caller"
+BONDED="${BONDED_CALLER_PATH:-$REPO_DIR/objs/bonded-caller}"
+JOBS="${E2E_JOBS:-1}"
 CLOSING_SINK="$REPO_DIR/objs/closing-sink"
 HOOK_SERVER="$REPO_DIR/objs/hook-server"
 
@@ -37,12 +40,18 @@ PIDS=()
 PASS=0
 FAIL=0
 FAILED=()
+declare -A RUNNING=() # pid -> scenario, with E2E_JOBS
 
 kill_pids() {
     { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p"; done; wait; } 2>/dev/null
     PIDS=()
 }
-cleanup() { kill_pids; rm -rf "$WORK"; }
+cleanup() {
+    # A scenario running in parallel is this script again: SIGTERM lets it clean up after itself.
+    if ((${#RUNNING[@]})); then kill -TERM "${!RUNNING[@]}" 2>/dev/null; wait "${!RUNNING[@]}" 2>/dev/null; fi
+    kill_pids
+    rm -rf "$WORK"
+}
 trap cleanup EXIT
 
 # --- helpers ----------------------------------------------------------------
@@ -232,7 +241,7 @@ build_test_tool() {
         sh -c "gcc -O2 -Wall -Wextra -o objs/$name tests/e2e/${name//-/_}.c \$(pkg-config --cflags --libs srt) -lpthread" \
         >"$WORK/$name-build.log" 2>&1 || { cat "$WORK/$name-build.log"; return 1; }
 }
-build_bonded_caller() { build_test_tool bonded-caller; }
+build_bonded_caller() { [[ -n "${BONDED_CALLER_PATH:-}" ]] || build_test_tool bonded-caller; }
 
 BOND_N=0
 # start_bonded <streamid> [bonded_caller options...]: ffmpeg test pattern piped
@@ -437,7 +446,7 @@ scenario_duplicate() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     start_pub "demo/dup"
-    wait_for 10 connected demo/dup
+    check "demo/dup is up first" wait_for 10 connected demo/dup
     start_pub "demo/dup" "" 15
     check "second publisher on an active streamid is rejected" wait_for 12 log_has "Duplicate publisher rejected for active streamid=demo/dup" "$WORK/g.log"
     check "the first publisher is unaffected" forwarding demo/dup
@@ -469,7 +478,7 @@ scenario_two_streams() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     start_pub "demo/one"
-    wait_for 10 connected demo/one
+    check "demo/one is up first" wait_for 10 connected demo/one
     # the single ffmpeg downstream takes one caller, so demo/two keeps retrying
     start_pub "demo/two"
     check "both streams are tracked independently" wait_for 10 both_active demo/one demo/two
@@ -591,7 +600,7 @@ scenario_sigterm() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     start_pub "demo/term"
-    wait_for 10 connected demo/term
+    check "demo/term is up first" wait_for 10 connected demo/term
     kill -TERM "$GPID"
     check "SIGTERM with an active session exits within 6 s" exited_within "$GPID" 6
     local rc=0
@@ -659,7 +668,7 @@ scenario_bonded_duplicate() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     BOND_SECONDS=40 start_bonded demo/dup
-    wait_for 10 active_and_connected demo/dup
+    check "demo/dup is up first" wait_for 10 active_and_connected demo/dup
     start_pub "demo/dup" "" 15
     check "a plain publisher on an active bonded streamid is rejected" wait_for 12 log_has "Duplicate publisher rejected for active streamid=demo/dup" "$WORK/g.log"
     check "the bonded stream keeps forwarding" forwarding demo/dup
@@ -709,7 +718,7 @@ scenario_bonded_shutdown() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     BOND_SECONDS=40 start_bonded demo/term
-    wait_for 10 active_and_connected demo/term
+    check "demo/term is up first" wait_for 10 active_and_connected demo/term
     kill -TERM "$GPID"
     check "SIGTERM with an active bonded session exits within 6 s" exited_within "$GPID" 6
     local rc=0
@@ -723,7 +732,7 @@ scenario_bonded_abrupt_end() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     BOND_SECONDS=40 start_bonded demo/kill
-    wait_for 10 active_and_connected demo/kill
+    check "demo/kill is up first" wait_for 10 active_and_connected demo/kill
     kill -KILL "$PUB_PID"
     check "a bonded caller that vanishes (all legs silent) ends its session" wait_for 15 no_stream demo/kill
     check "and the close is logged" wait_for 5 log_has "Connection closed .*streamid=demo/kill" "$WORK/g.log"
@@ -737,9 +746,9 @@ scenario_shutdown_silent() {
     start_sink
     start_goryu "$WORK/c.json" "$WORK/g.log"
     start_silent_pub "demo/plain-silent"
-    wait_for 10 active demo/plain-silent
+    check "demo/plain-silent is up first" wait_for 10 active demo/plain-silent
     start_silent_bonded "demo/bonded-silent" --locals 127.0.0.1,127.0.0.2
-    wait_for 10 active demo/bonded-silent
+    check "demo/bonded-silent is up first" wait_for 10 active demo/bonded-silent
     sleep 3 # past the seed clip: both publishers are now connected and silent
     kill -TERM "$GPID"
     check "SIGTERM with a silent plain and a silent bonded session exits within 6 s" exited_within "$GPID" 6
@@ -1161,6 +1170,65 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered)
 SELECTED=("${@:-${ALL[@]}}")
+for name in "${SELECTED[@]}"; do
+    declare -F "scenario_$name" >/dev/null || { echo "ERROR: no scenario named $name" >&2; exit 2; }
+done
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: E2E_JOBS must be a positive number" >&2; exit 2; }
+
+summary() {
+    echo
+    echo "passed: $PASS, failed: $FAIL"
+    if ((FAIL > 0)); then
+        printf '  - %s\n' "${FAILED[@]}"
+        exit 1
+    fi
+}
+
+keep_logs() { # keep_logs <scenario>
+    [[ -n "${E2E_KEEP:-}" ]] || return 0
+    mkdir -p "$E2E_KEEP/$1"
+    find "$WORK" -maxdepth 1 -type f \( -name '*.log' -o -name '*.json' \) -exec cp -t "$E2E_KEEP/$1" {} +
+}
+
+# --- in parallel ------------------------------------------------------------
+
+# Waits for one running scenario, prints its output whole and adds up its counts.
+reap_one() {
+    local pid="" rc=0 name out counts
+    wait -n -p pid "${!RUNNING[@]}" || rc=$?
+    name="${RUNNING[$pid]}"; out="$WORK/$name.out"
+    unset "RUNNING[$pid]"
+    sed '/^passed: [0-9]*, failed: [0-9]*$/,$d' "$out" | sed '${/^$/d}'
+    counts="$(sed -n 's/^passed: \([0-9]*\), failed: \([0-9]*\)$/\1 \2/p' "$out")"
+    if [[ -z "$counts" ]] || { ((rc != 0)) && [[ "$counts" == *" 0" ]]; }; then
+        FAIL=$((FAIL + 1)); FAILED+=("$name: ended without a result (exit code $rc)")
+        echo "  FAIL  $name ended without a result (exit code $rc)"
+        return
+    fi
+    PASS=$((PASS + ${counts% *})); FAIL=$((FAIL + ${counts#* }))
+    while IFS= read -r line; do FAILED+=("$line"); done < <(sed -n '/^passed: /,$s/^  - //p' "$out")
+}
+
+# Each scenario has its own ports (`ports N`), so they can share a machine as long as none
+# runs twice. The test tools are built first, or the scenarios would race to write them.
+if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
+    [[ -z "$(printf '%s\n' "${SELECTED[@]}" | sort | uniq -d)" ]] ||
+        { echo "ERROR: a scenario is named twice; its ports would clash with E2E_JOBS" >&2; exit 2; }
+    names=" ${SELECTED[*]} "
+    [[ "${E2E_SKIP_BONDED:-0}" != 1 && "$names" =~ \ (bonded|churn) ]] && build_bonded_caller
+    [[ "$names" =~ downstream_drops|hook ]] && build_test_tool closing-sink
+    [[ "$names" == *hook* ]] && build_test_tool hook-server
+    for name in "${SELECTED[@]}"; do
+        ((${#RUNNING[@]} >= JOBS)) && reap_one
+        E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
+        RUNNING[$!]="$name"
+    done
+    while ((${#RUNNING[@]})); do reap_one; done
+    summary
+    exit 0
+fi
+
+# --- one at a time ----------------------------------------------------------
 
 for name in "${SELECTED[@]}"; do
     CURRENT="$name"
@@ -1180,12 +1248,12 @@ for name in "${SELECTED[@]}"; do
         continue
     fi
     echo "== $name"
-    : >"$WORK/sink.log"; : >"$WORK/pub.log"; : >"$WORK/bonded.log"; : >"$WORK/hook.log"
+    for log in g sink pub bonded hook; do : >"$WORK/$log.log"; done
     failed_before=$FAIL
     SNAPSHOT_TAKEN=
     "scenario_$name"
     if ((FAIL > failed_before)); then
-        # A check that failed in CI leaves nothing else behind: the work dir is removed on exit.
+        # The work dir is removed on exit; E2E_KEEP keeps the whole logs.
         echo "  --- relay log, last 40 lines"
         tail -n 40 "$WORK/g.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
         echo "  --- publisher log, last 20 lines"
@@ -1199,12 +1267,7 @@ for name in "${SELECTED[@]}"; do
         echo "  --- status"
         status 2>/dev/null | jq -c . 2>/dev/null | cut -c1-2000 | sed 's/^/  | /'
     fi
+    keep_logs "$name"
     kill_pids 2>/dev/null
 done
-
-echo
-echo "passed: $PASS, failed: $FAIL"
-if ((FAIL > 0)); then
-    printf '  - %s\n' "${FAILED[@]}"
-    exit 1
-fi
+summary
