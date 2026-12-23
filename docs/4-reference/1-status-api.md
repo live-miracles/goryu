@@ -245,15 +245,16 @@ disappears. A reader has:
   send buffer as too late, plus those the full buffer refused. A packet that was sent but never
   acknowledged can be dropped too, so it can be in both figures.
 
-A destination that is stuck shows as a growing `packetsDropped`. Do not expect its `bytesSent`
+A reader that is stuck shows as a growing `packetsDropped`. Do not expect its `bytesSent`
 to stop: while libsrt drops old packets it keeps sending new ones. It stops only for a reader
 that turned the dropping off (`tlpktdrop=0`).
 
 Both counters are sampled once a second, so they are up to about a second old, and `0` for a
 reader that has just connected.
 
-The fields of a serving stream that differ from the example above, with a reader that waits
-(reformatted; `input` is left out):
+A serving stream with one reader, and a second reader that waits (reformatted). This is not a
+whole response: `{ ... }` stands for the `input` object, which has every field of the example
+above.
 
 ```json
 {
@@ -272,7 +273,7 @@ The fields of a serving stream that differ from the example above, with a reader
       "forwardedBytes": 0,
       "lastPacketAt": 0,
       "lastInputPacketAt": 1783569763429,
-      "input": {},
+      "input": { ... },
       "output": null,
       "lastErrorAt": 0,
       "lastError": null,

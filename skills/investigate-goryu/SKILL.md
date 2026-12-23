@@ -74,7 +74,7 @@ and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
 | Encoder disconnected right after `Accepted ...` | `Publisher refused ... reason=hook_refused status=N` (the publish hook said no) or `reason=hook_failed error=...` (the hook is down or slow, and every new publisher is refused) |
 | Reconnect loop every few seconds | `Connection closed ... reason=` and `duration_ms`; a downstream that accepts then rejects shows up as backoff, not a tight loop |
 | New encoder can't take over a stream | `Duplicate publisher rejected`: the old session was still sending within the last 5 s |
-| A reader gets nothing or was disconnected (serve mode) | `Reader joined ... publisher=no`, `Reader closed ... reason=`, `Reader refused ... reason=` ([meanings](../../docs/3-operations/1-reliability.md#readers)); its `packetsDropped` growing means it does not keep up |
+| A reader gets nothing or was disconnected (serve mode) | `Reader joined ... publisher=no`, `Reader closed ... reason=`, `Reader refused ... reason=` ([meanings](../../docs/3-operations/1-reliability.md#readers)), `Rejected handshake ... reason=group|encryption` for one refused in the handshake; its `packetsDropped` growing means it does not keep up |
 | All readers of all streams lose packets (serve mode) | the CPU of Goryu's busiest thread (`top -H`): [one thread sends to all readers](../../docs/3-operations/1-reliability.md#how-many-readers) |
 | One leg missing | `input.legs` shorter than before; the leg's link is down or libsrt dropped it within a second |
 | High loss on a leg | that leg's `recvLossTotal`, `retransTotal`, `rttMs`, `belatedTotal`; group-level loss fields are null by design |

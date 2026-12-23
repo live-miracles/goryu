@@ -120,7 +120,7 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
   publishers, downstreams and readers. One scenario at a time it comes close to a 10-minute command limit.
 
 Run all three for a code change. A change to how packets reach readers also needs the load test,
-`bash scripts/test-load.sh`, which takes over 20 minutes and is not in CI. Rules:
+`bash scripts/test-load.sh`, which is too long for CI (its header says how long). Rules:
 
 - For a bug fix, write the failing test first and confirm it fails for the right
   reason (the passphrase bugs were pinned this way: red against the old binary,

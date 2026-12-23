@@ -19,7 +19,7 @@ bash scripts/format.sh check # check only, as CI does
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
-bash scripts/test-load.sh    # 100 readers in serve mode, over 20 minutes; not in CI
+bash scripts/test-load.sh    # 100 readers in serve mode; long, not in CI
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
 
@@ -105,7 +105,7 @@ a `streamStates` field and the pid of the process it started.
   in bursts (`--burst`), because a bonded input could stall when its publisher paused.
   `serve_ffmpeg` has ffmpeg on both ends.
 - **Load test** (`scripts/test-load.sh`, not in CI). Runs two scenarios that `test-e2e.sh` leaves
-  out by default, `bonded_serve_load` and `serve_load`, for over ten minutes each: a 10 Mbit/s publisher, 99
+  out by default, `bonded_serve_load` and `serve_load` (the script says how long they take): a 10 Mbit/s publisher, 99
   healthy readers and one that does not read, and ten more that come and go all the time. About once a
   minute the publisher is replaced: it leaves, is killed, or falls silent and is taken over. A frozen
   reader is closed as too slow after about 20 s and the next one takes its place. It

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The load test of serve mode: 100 readers on a 10 Mbit/s stream, one of them frozen, for 11
-# minutes with each kind of publisher. Too long for CI; run it before a release that touches
+# minutes with each kind of publisher, over 20 minutes in all. Too long for CI; run it before a release that touches
 # serve mode, on a machine with cores to spare. It fails when a healthy reader loses a message
 # or the relay's memory or threads grow, and prints the CPU and memory used without judging them.
 #

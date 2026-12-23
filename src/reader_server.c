@@ -17,7 +17,7 @@
 #include "srt_opts.h"
 #include "stream_state.h"
 
-/* A crowd of outputs may start at once, and libsrt refuses a caller that finds the queue
+/* A crowd of readers may start at once, and libsrt refuses a caller that finds the queue
  * full. The table's size, so the queue never refuses one that the table has room for. */
 #define READER_BACKLOG MAX_READERS
 /* How often the readers are looked at. It is a wait on the listener, so an idle relay wakes
@@ -52,6 +52,9 @@ static int transport_connected(SRTSOCKET sock) {
 
 static int transport_counters(SRTSOCKET sock, long long *dropped, long long *bytes_sent) {
     SRT_TRACEBSTATS stats;
+    /* Tolerated without a line: libsrt fails this only for a socket that is broken, closing or
+     * unknown (core.cpp, bstats), so the connection ended since connected() was asked and the
+     * next tick closes the reader. No reader that stays is left unjudged. */
     if (srt_bstats(sock, &stats, 0) == SRT_ERROR) return 0;
     *dropped = stats.pktSndDropTotal;
     /* "Unique": each packet when it first leaves, so what waits in the send buffer, what
@@ -96,6 +99,20 @@ static int set_listener_options(SRTSOCKET sock, char *err, size_t err_sz) {
     return 0;
 }
 
+/* A reader is one connection. Left to itself libsrt turns a group away with no line at our log
+ * level (core.cpp, runAcceptHook), and without calling this hook. So the listener lets groups
+ * as far as the hook, which refuses them and says so. */
+static int reader_listen_hook(void *opaque, SRTSOCKET ns, int hsversion,
+                              const struct sockaddr *peer, const char *streamid) {
+    handshake_log_hook(opaque, ns, hsversion, peer, streamid);
+    /* libsrt sets this for the connection before it calls the hook. */
+    int group = 0;
+    int len = (int)sizeof group;
+    if (srt_getsockflag(ns, SRTO_GROUPCONNECT, &group, &len) == SRT_ERROR || !group) return 0;
+    handshake_log_refused("group");
+    return -1;
+}
+
 static int fail(const char *op) {
     set_last_errorf("reader port: %s: %s", op, srt_getlasterror_str());
     relay_logf("reader port: %s: %s\n", op, srt_getlasterror_str());
@@ -122,10 +139,19 @@ static int open_listener(int port) {
         return fail("srt_bind");
     /* A reader that sends a passphrase is refused in the handshake; this logs it, as on the
      * publishers' port. Without it the relay still works. */
-    if (srt_listen_callback(g_listener, handshake_log_hook, NULL) == SRT_ERROR) {
+    if (srt_listen_callback(g_listener, reader_listen_hook, NULL) == SRT_ERROR) {
         relay_logf("reader port: srt_listen_callback: %s (rejected handshakes will not be "
                    "logged)\n",
                    srt_getlasterror_str());
+    } else {
+        /* Only with the hook there to refuse them. */
+        const int on = 1;
+        if (set_srt_flag(g_listener, SRTO_GROUPCONNECT, "groupconnect", &on, sizeof on, opt_error,
+                         sizeof opt_error) != 0) {
+            set_last_errorf("reader port: %s", opt_error);
+            relay_logf("reader port: %s\n", opt_error);
+            return -1;
+        }
     }
     if (srt_listen(g_listener, READER_BACKLOG) == SRT_ERROR) return fail("srt_listen");
 
@@ -158,7 +184,8 @@ static void accept_reader(void) {
         return;
     }
     char streamid[STREAMID_MAX + 1];
-    int len = STREAMID_MAX;
+    /* libsrt refuses a buffer without room for the terminator too. */
+    int len = (int)sizeof streamid;
     if (srt_getsockflag(sock, SRTO_STREAMID, streamid, &len) == SRT_ERROR || len < 0) len = 0;
     streamid[len] = '\0';
     char ip[INET6_ADDRSTRLEN];

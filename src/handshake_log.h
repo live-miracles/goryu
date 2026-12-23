@@ -28,6 +28,11 @@ int handshake_log_hook(void *opaque, SRTSOCKET ns, int hsversion, const struct s
  * a window that suppressed lines. */
 int handshake_log_filter(int level, const char *message);
 
+/* For a listener callback that refuses the handshake itself (it returns -1), which libsrt
+ * does not explain in any error line: writes the line above with `reason` for the handshake
+ * handshake_log_hook last saw on this thread, under the same rate window. */
+void handshake_log_refused(const char *reason);
+
 /* Writes the summary of a window that suppressed lines, once the window has ended. The
  * accept loop calls it at least once a second, so the summary of a burst that then goes
  * quiet is still written (see rate_window_take_suppressed). */

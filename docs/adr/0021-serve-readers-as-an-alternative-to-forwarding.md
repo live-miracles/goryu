@@ -4,7 +4,7 @@ Where the programs that need a stream run on Goryu's own host, forwarding to an 
 
 A reader is an SRT caller on a second listener, and its streamid is that of the publisher it wants. The publisher's session thread sends every packet to each of its readers with a non-blocking send, so libsrt's send buffer is that reader's queue and there is no thread or queue per reader. One reader thread, for the whole process, accepts readers, applies the limits and closes them. Readers outlive their publisher by up to 10 s, so an encoder that reconnects, or takes over a stale stream, is served to the readers already there.
 
-The reader port is always bound to `127.0.0.1`, and that is the only access control: no passphrase and no publish hook, as for the status API ([ADR 0013](0013-status-api-is-loopback-only-and-unauthenticated.md)). A process on the host can already read the streamids from the status API and the log. A passphrase would have to be shared with every output on the host and would encrypt loopback traffic once per reader. Reading from another host is out of scope, not left open.
+The reader port is always bound to `127.0.0.1`, and that is the only access control: no passphrase and no publish hook, as for the status API ([ADR 0013](0013-status-api-is-loopback-only-and-unauthenticated.md)). A process on the host can already read the streamids from the status API and the log. A passphrase would have to be shared with every program that reads on the host and would encrypt loopback traffic once per reader. Reading from another host is out of scope, not left open.
 
 ## When a reader is too slow
 

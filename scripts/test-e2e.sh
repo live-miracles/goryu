@@ -1562,10 +1562,27 @@ scenario_serve_loopback() {
     check "and logged" log_has_rejection 'reason=encryption' 'streamid=demo/key' "$WORK/g.log"
     start_readers group demo/key --group 1
     check "a group is refused" readers_are group '.state == "failed"'
+    check "and logged" log_has_rejection 'reason=group' 'streamid=demo/key' "$WORK/g.log"
     check "none of them became a reader" log_lacks "Reader joined" "$WORK/g.log"
     start_readers local demo/key
     check "a plain local reader is taken" log_has "Reader joined" "$WORK/g.log"
 }
+
+# libsrt takes a streamid of at most 512 bytes, and a reader of that stream must get it.
+serve_long_streamid() { # serve_long_streamid <plain|bonded>
+    local long_id
+    long_id="$(printf 'x%.0s' $(seq 1 512))"
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers long "$long_id"
+    check "a reader with a 512-byte streamid is taken" log_has "Reader joined .*streamid=$long_id\$" "$WORK/g.log"
+    start_numbered "$1" "$long_id" 100
+    check "its publisher finishes" exited_within "$PUB_PID" 20
+    check "and it got all of it" wait_for 5 readers_are long "$WHOLE and .state == \"open\" and .messages == 100"
+}
+
+scenario_serve_long_streamid() { ports 67; serve_long_streamid plain; }
+scenario_bonded_serve_long_streamid() { ports 68; serve_long_streamid bonded; }
 
 # A publisher that never held the stream feeds nobody.
 scenario_serve_duplicate() {
@@ -1790,8 +1807,8 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
-    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_duplicate serve_hook serve_shutdown serve_churn
-    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown)
+    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
+    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
 for name in "${SELECTED[@]}"; do
     declare -F "scenario_$name" >/dev/null || { echo "ERROR: no scenario named $name" >&2; exit 2; }

@@ -151,8 +151,9 @@ Reader refused peer=127.0.0.1:40113 reason=limit streamid=camera1/main
   `no_publisher` (the 10 s are over), `too_slow`, `send_failed` (with libsrt's `error`) or
   `shutdown`. `packets_queued` were handed to libsrt; `packets_dropped` were lost to this reader,
   read once a second, so the last second may be missing.
-- `reason` of a refused one: `limit` or `no_streamid`. A caller turned away in the handshake is a
-  [rejected handshake](#rejected-handshakes).
+- `reason` of a refused one: `limit` or `no_streamid`. A caller turned away in the handshake,
+  such as one that connects as a socket group, is logged as a
+  [rejected handshake](#rejected-handshakes) instead.
 - At most 100 lines of each of the three kinds per 10 s, then
   `Reader closed: N more suppressed in the last 10 s (rate limit)`: enough for the 100 readers
   of one stream to be named when they lose it together.
@@ -165,7 +166,7 @@ what it was sent and what it lost.
 
 **100 readers on one stream is what is tested.** The
 [load test](../4-reference/3-development.md#tests) serves a 10 Mbit/s stream to 99 healthy
-readers and a frozen one for over ten minutes, while 2000 more come and go and the publisher
+readers and a frozen one, while 2000 more come and go and the publisher
 reconnects or is taken over nine times. On a laptop (Intel i5-10210U, 8 threads), with bonded and
 with plain input:
 
@@ -300,6 +301,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - `reason=passphrase`: the key exchange failed (a wrong passphrase).
   `reason=encryption`: one side encrypts and the other does not (a caller with no
   passphrase; also a caller that sends one to a Goryu whose `passphrase` is empty).
+  `reason=group`: a caller connected to the [reader port](#readers) as a socket group.
   `reason=other`: libsrt rejected it for another reason, best effort: only
   rejections whose libsrt message says "rejecting" are logged, so some (for example
   an oversized streamid) leave only libsrt's own `srt[...]` error line. libsrt reports a wrong
@@ -307,7 +309,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - One connection attempt can log more than one line: libsrt handles each repeated
   handshake packet that arrives before the caller sees the rejection, so set
   fail2ban's `maxretry` with that in mind.
-- Ban on `reason=passphrase` and `reason=encryption`, not `other`. The format is
+- Ban on `reason=passphrase` and `reason=encryption`, not `group` or `other`. The format is
   the interface; it will not change without a release note.
 - At most 10 such lines per second for the whole process, then
   `Rejected handshake: N more suppressed in the last 1 s (rate limit)` when the
