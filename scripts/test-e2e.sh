@@ -910,13 +910,13 @@ hook_decides() { # hook_decides <plain|bonded>
 
     start_kind "$1" demo/no
     check "a publisher the hook refuses is logged with the status" wait_for 10 log_has \
-        "Publisher refused peer=127.0.0.1:[0-9]* reason=hook_refused status=403 streamid=demo/no\$" "$WORK/g.log"
+        "Publisher refused peer=127\\.0\\.0\\.[12]:[0-9]* reason=hook_refused status=403 streamid=demo/no\$" "$WORK/g.log"
     check "it is disconnected" exited_within "$PUB_PID" 10
     check "it has no stream" no_stream demo/no
     sleep 1
     check "and no downstream connection was made" log_lacks accepted "$WORK/closing-sink.log"
     check "the hook got the streamid and the address in a POST" log_has \
-        'request=POST /sekret-path?token=sekret-token HTTP/1.1 body={"streamid":"demo/no","ip":"127.0.0.1"}$' "$WORK/hook.log"
+        'request=POST /sekret-path?token=sekret-token HTTP/1.1 body={"streamid":"demo/no","ip":"127\.0\.0\.[12]"}$' "$WORK/hook.log"
 
     kill "$closing_sink"; wait "$closing_sink" 2>/dev/null
     start_sink
@@ -1101,7 +1101,7 @@ hook_down_reconnects() { # hook_down_reconnects <plain|bonded>
     check "the stream recovers with the hook down" wait_for 25 active_and_connected demo/live
     check "bytes keep growing" forwarding demo/live
     check "the failed question is logged with its cause" log_has \
-        'Publish hook failed, reconnecting anyway peer=127.0.0.1:[0-9]* error="connect: Connection refused" streamid=demo/live$' "$WORK/g.log"
+        'Publish hook failed, reconnecting anyway peer=127\.0\.0\.[12]:[0-9]* error="connect: Connection refused" streamid=demo/live$' "$WORK/g.log"
     check "the publisher never left" kill -0 "$PUB_PID"
     check "and its session is the same one" log_lacks "Connection closed" "$WORK/g.log"
     check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
