@@ -3,7 +3,6 @@ FROM ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf7
 ARG SRT_TAG=v1.5.6
 # The commit SRT_TAG must resolve to. A moved or re-pointed tag fails the build.
 ARG SRT_COMMIT=c63c311e88aa55e430e3b7d94b89d790994f88c4
-ARG RELAY_VERSION=dev
 
 # g++ is for building libsrt (cmake); goryu itself is C and is built with gcc below.
 # apt-get update exits 0 when a mirror cannot be resolved (the Nov 11 nightly lost DNS for
@@ -37,6 +36,9 @@ RUN ./configure --prefix=/usr/local --enable-apps=OFF --enable-bonding \
     && ldconfig
 
 WORKDIR /src/app
+# Declared here, not at the top: a changed ARG invalidates every RUN after it, and a version
+# bump would compile libsrt again.
+ARG RELAY_VERSION=dev
 ARG RELAY_SOURCE_SHA=dev
 RUN printf '%s\n' "$RELAY_SOURCE_SHA" > /tmp/relay-source.sha
 COPY src/ ./src/

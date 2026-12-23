@@ -83,7 +83,7 @@ Goryu.
 
 ## Build your own
 
-- **A libsrt program.** Goryu is about 2,800 lines of C; if you need other
+- **A libsrt program.** Goryu is a small C program; if you need other
   behaviour, the [architecture](../4-reference/2-architecture.md) is short enough
   to fork.
 - **A Go library.** [zsiec/srtgo](https://pkg.go.dev/github.com/zsiec/srtgo) is a

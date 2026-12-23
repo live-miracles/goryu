@@ -15,7 +15,7 @@ bash scripts/build-local.sh      # Docker build; writes objs/goryu and objs/lib/
 LD_LIBRARY_PATH=objs/lib objs/goryu --version      # prints VERSION, e.g. v3.2.1
 bash scripts/smoke-test.sh       # rebuilds, starts from ./goryu.json, checks /status
 bash scripts/test-unit.sh        # unit tests, no Docker
-bash scripts/test-e2e.sh         # end-to-end scenarios on spare ports (about a minute)
+bash scripts/test-e2e.sh         # end-to-end scenarios on spare ports (several minutes)
 bash scripts/test-e2e.sh passphrase takeover      # or just some scenarios
 bash scripts/format.sh check     # CI's format job (drop `check` to rewrite files)
 ```
@@ -108,7 +108,8 @@ look for when you run one by hand. Compare against
   on the encoder and on the downstream listener. The downstream can differ: add
   `"output_passphrase": ""` (downstream not encrypted) or another passphrase, and give
   the downstream listener that one; leave the key out and it uses `passphrase`. A wrong one is rejected inside
-  libsrt and leaves no Goryu log line, by design. A passphrase outside 10 to 79
+  libsrt's handshake and logs `Rejected handshake peer=... reason=passphrase streamid=...`
+  (`reason=encryption` when only one side has a passphrase). A passphrase outside 10 to 79
   characters makes the relay refuse to start. The passphrase must never appear in
   the relay's log.
 
