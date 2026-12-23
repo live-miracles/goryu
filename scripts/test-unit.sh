@@ -5,10 +5,12 @@
 # recorded srt_close), a session's connection to its publisher and to the downstream
 # (scripted transports, fake clock), the two clocks, the deadline-bound send and the log
 # line, the log line for a refused handshake, asking the publish hook (a real TCP server on
-# loopback). Needs only gcc.
+# loopback). Needs only gcc
+# and setarch (util-linux).
 #
 # Built like the release (gcc, -Wall -Wextra, here with -Werror) under
-# AddressSanitizer and UndefinedBehaviorSanitizer.
+# AddressSanitizer and UndefinedBehaviorSanitizer; the tests with threads also under
+# ThreadSanitizer.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -31,6 +33,7 @@ declare -A SOURCES=(
     [test_status_json]="src/status_json.c src/json_out.c src/telemetry.c src/ratelimit.c"
     [test_stream_state]="src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_tracker]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
+    [test_tracker_threads]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_log]="src/log.c src/ratelimit.c"
     [test_handshake_log]="src/handshake_log.c src/ratelimit.c src/net.c"
     [test_input]="src/input.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
@@ -44,5 +47,16 @@ for test in "${!SOURCES[@]}"; do
     (cd "$REPO_DIR" && gcc "${WARN[@]}" "${INCLUDES[@]}" "${SANITIZE[@]}" "tests/unit/$test.c" ${SOURCES[$test]} -o "$bin")
     echo "== $test"
     "$bin" || status=1
+done
+
+# AddressSanitizer cannot see a data race or a lock taken in the wrong order, so the tests
+# that start threads run again under ThreadSanitizer. setarch -R turns off address
+# randomisation, which ThreadSanitizer cannot start with on kernels that randomise more bits.
+for test in test_tracker test_tracker_threads test_publish_hook; do
+    bin="$OUT/$test-tsan"
+    # shellcheck disable=SC2086
+    (cd "$REPO_DIR" && gcc "${WARN[@]}" "${INCLUDES[@]}" -fsanitize=thread -g -O1 "tests/unit/$test.c" ${SOURCES[$test]} -o "$bin")
+    echo "== $test (ThreadSanitizer)"
+    setarch -R "$bin" || status=1
 done
 exit $status

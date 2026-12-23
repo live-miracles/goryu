@@ -231,10 +231,12 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
 
 - `bash scripts/test-unit.sh` - no Docker, a few seconds. Pure modules: config and
   URI parsing, passphrase rules, redaction, backoff, JSON writers, the deadline-bound send, the telemetry rules, the status JSON
-  (every null rule), the stream state table, the command line, the log line, the publish hook's HTTP client.
+  (every null rule), the stream state table, the command line, the log line, the publish hook's HTTP client. The ones with
+  threads also run under ThreadSanitizer.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds, starts the binary from
   `goryu.json`, checks the usage failure, the status endpoint and the pid.
-- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about seven minutes) - the
+- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; set `E2E_JOBS=4`, one at a time it
+  comes close to a 10-minute command limit) - the
   relay with real publishers and downstreams: forwarding, retry and recovery,
   duplicate rejection and stale takeover, passphrase handling, shutdown, bad config,
   connection churn, a downstream that accepts and then drops (`tests/e2e/closing_sink.c`),

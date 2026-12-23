@@ -40,24 +40,24 @@ a `streamStates` field and the pid of the process it started.
   told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule, the question before a reconnect and the healthy period
   over a scripted transport and the same fake clock), the command line (every
   way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), and the log line (control characters replaced, a long line cut). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
-  under AddressSanitizer and UndefinedBehaviorSanitizer. A new check
+  under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start threads run
+  again under ThreadSanitizer; `test_tracker_threads` is there for it: a second of sessions
+  that register, sample, take each other over and shut down at once, where the scripted
+  threads of `test_tracker` never contend. A new check
   goes in the matching `tests/unit/test_*.c`.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
   work dir, so a running relay is not touched. They need `ffmpeg` with SRT, `curl`,
-  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about seven minutes.
+  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about seven minutes one at a
+  time, or two with `E2E_JOBS=4`, which runs four scenarios at once (each has its own ports).
   A scenario with a failed check prints the relay's last 40 log lines, the tails of the
   publisher, downstream sink and bonded caller logs, and the status
-  API response, because the work dir is gone once CI ends. The status response is also
+  API response, because the work dir is gone when the script ends. `E2E_KEEP=<dir>` keeps every scenario's
+  full logs and configs in `<dir>/<scenario>/`; CI uploads them as the `e2e-logs` artifact when a run fails.
+  `BONDED_CALLER_PATH` runs another build of the bonded caller. The status response is also
   printed at the scenario's first failed check, since by the end the session is gone and
-  a race (a bonded leg still joining) is no longer visible. Pass scenario names to run some: `cli bad_config uri_mode forward downstream_down
-  downstream_drops duplicate takeover two_streams passphrase sigterm shutdown_silent churn bonded
-  bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_shutdown
-  hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
-  hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked
-  bonded_hook_down_reconnect bonded_hook_stall hook_departed bonded_hook_departed
-  hook_shutdown_answered
-  bonded_abrupt_end unknown_key status_idle_client long_output_streamid status_small_stack`.
+  a race (a bonded leg still joining) is no longer visible. Pass scenario names to run some; `ALL` near the end of
+  the script lists them.
 - **Config and status edge cases.** `bad_config` refuses malformed files (a duplicate key,
   a nested object, text after the object, a missing comma) and `unknown_key` checks that a
   misspelled key starts the relay and is named in the log. `status_idle_client` opens a
@@ -119,7 +119,7 @@ It runs:
 - **Format check:** `clang-format` over the C sources and tests. The version is pinned (21.1.8, installed with `pipx`) and `scripts/format.sh` refuses another major version, because 18 and 21 format macro braces differently and a mismatch fails CI for code that passes locally.
 - **Unit tests:** `scripts/test-unit.sh`.
 - **Build, smoke and end-to-end tests:** the Docker build, `scripts/smoke-test.sh`,
-  then `scripts/test-e2e.sh`.
+  then `scripts/test-e2e.sh` with three scenarios at a time.
 - **Docker image:** `scripts/test-docker.sh`.
 
 The release workflow (`release.yml`) runs that CI, builds and attests the archive,
