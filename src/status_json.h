@@ -16,6 +16,11 @@ typedef struct status_snapshot {
     const char *last_error; /* "" when there is none */
     const relay_stream_state_t
         *states; /* MAX_ACTIVE_SESSIONS entries; an empty streamid is an unused slot */
+    /* Serve mode: the response has each stream's readers and waitingReaders, and no
+     * output. Forwarding, the two fields below are not read. */
+    int serving;
+    const reader_status_t *readers; /* reader_count of them, at most MAX_READERS */
+    int reader_count;
 } status_snapshot_t;
 
 /* Writes the whole object, compact, followed by a newline. */

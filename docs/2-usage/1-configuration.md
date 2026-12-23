@@ -101,6 +101,7 @@ ffmpeg -i "srt://127.0.0.1:10008?mode=caller&transtype=live&streamid=camera1/mai
   the two modes, or a `reader_port` equal to `input_port` stops Goryu at startup with an error
   that names the keys. The two-URI command line only forwards.
 - The latency is libsrt's 120 ms, or more if the reader asks for more.
+- The status API [lists the readers](../4-reference/1-status-api.md#serve-mode).
 
 ## Streamid routing
 

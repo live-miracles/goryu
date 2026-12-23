@@ -45,17 +45,26 @@ static int transport_connected(SRTSOCKET sock) {
     return srt_getsockstate(sock) == SRTS_CONNECTED;
 }
 
-static int transport_dropped_total(SRTSOCKET sock, long long *dropped) {
+/* libsrt's byte counters include the headers, 16 bytes of SRT and 28 of IPv4 and UDP for
+ * each packet (srtcore/core.cpp, bstats). The serve-mode tests compare what is left with what
+ * the publisher sent, so another libsrt that counts differently fails them. */
+#define SRT_STATS_HEADER_BYTES 44
+
+static int transport_counters(SRTSOCKET sock, long long *dropped, long long *bytes_sent) {
     SRT_TRACEBSTATS stats;
     if (srt_bstats(sock, &stats, 0) == SRT_ERROR) return 0;
     *dropped = stats.pktSndDropTotal;
+    /* "Unique": each packet when it first leaves, so what waits in the send buffer, what
+     * was dropped before it left and retransmissions are not in it. */
+    *bytes_sent =
+        (long long)stats.byteSentUniqueTotal - stats.pktSentUniqueTotal * SRT_STATS_HEADER_BYTES;
     return 1;
 }
 
 static const reader_transport_t srt_reader_transport = {
     .send = transport_send,
     .connected = transport_connected,
-    .dropped_total = transport_dropped_total,
+    .counters = transport_counters,
 };
 
 /* ---- the listener ---- */

@@ -116,6 +116,16 @@ typedef struct relay_stream_state {
     long long last_error_at_ms;
 } relay_stream_state_t;
 
+/* One reader of serve mode as the status API shows it; readers.c fills it in. */
+typedef struct reader_status {
+    char streamid[STREAMID_MAX + 1];
+    int port;
+    long long connected_at_ms; /* wall clock */
+    /* As of the reader's last sample, at most about a second old. */
+    long long bytes_sent;      /* payload libsrt has sent, without headers or retransmissions */
+    long long packets_dropped; /* dropped by libsrt from the send buffer, or refused by it */
+} reader_status_t;
+
 /* One reading of libsrt for a session, taken by stats.c and applied to the stream's
  * state in one step by telemetry_apply(). */
 typedef struct stats_sample {

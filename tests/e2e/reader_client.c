@@ -6,6 +6,7 @@
  * whole and in order. Every 200 ms it replaces the --report file with one JSON array, an
  * object per reader:
  *
+ *   port         its local UDP port, which up to READERS_PER_PORT readers share
  *   state        "open", "closed" (by the relay) or "failed" (never connected)
  *   closed_ms    how long after its connect it was closed, 0 while open
  *   messages     received
@@ -45,6 +46,7 @@
 typedef struct reader {
     SRTSOCKET sock;
     const char *state;
+    int port;
     int frozen;
     int read_events; /* what it is watched for */
     double connected_at, closed_at, last_at, max_pause;
@@ -76,11 +78,11 @@ static void write_report(const char *path) {
     for (int i = 0; i < g_count; ++i) {
         const reader_t *r = &g_readers[i];
         fprintf(f,
-                "%s{\"reader\":%d,\"state\":\"%s\",\"frozen\":%s,\"closed_ms\":%.0f,"
+                "%s{\"reader\":%d,\"port\":%d,\"state\":\"%s\",\"frozen\":%s,\"closed_ms\":%.0f,"
                 "\"messages\":%lld,\"publishers\":%lld,\"first\":%llu,\"last\":%llu,"
                 "\"late_starts\":%lld,\"missing\":%lld,\"disordered\":%lld,\"bad\":%lld,"
                 "\"max_pause_ms\":%.0f}",
-                i ? ",\n" : "", i, r->state, r->frozen ? "true" : "false",
+                i ? ",\n" : "", i, r->port, r->state, r->frozen ? "true" : "false",
                 r->closed_at ? (r->closed_at - r->connected_at) * 1000 : 0, r->messages,
                 r->publishers, (unsigned long long)r->first, (unsigned long long)r->last,
                 r->late_starts, r->missing, r->disordered, r->bad, r->max_pause * 1000);
@@ -222,6 +224,10 @@ int main(int argc, char **argv) {
         }
         int off = 0;
         srt_setsockflag(r->sock, SRTO_RCVSYN, &off, sizeof off);
+        struct sockaddr_in own;
+        int own_len = sizeof own;
+        if (srt_getsockname(r->sock, (struct sockaddr *)&own, &own_len) != SRT_ERROR)
+            r->port = ntohs(own.sin_port);
         r->state = "open";
         r->connected_at = now_s();
         r->read_events = r->frozen && freeze_after <= 0 ? until_closed : readable;

@@ -14,6 +14,11 @@ static long long g_now;
 long long now_ms(void) {
     return g_now;
 }
+/* Another clock, so a test sees which one a time came from. */
+#define WALL_OFFSET 5000000
+long long wall_ms(void) {
+    return g_now + WALL_OFFSET;
+}
 
 #define SOCKS 2000
 static int g_closed[SOCKS];
@@ -43,6 +48,7 @@ static char g_got[SOCKS][256]; /* what each socket was sent, packets separated b
 static reader_send_result_t g_send_result[SOCKS];
 static int g_lost[SOCKS];
 static long long g_dropped[SOCKS];
+static long long g_bytes_sent[SOCKS];
 static int g_sends_after_close;
 
 static reader_send_result_t fake_send(SRTSOCKET sock, const char *buf, int len, char *reason,
@@ -57,11 +63,14 @@ static reader_send_result_t fake_send(SRTSOCKET sock, const char *buf, int len, 
 static int fake_connected(SRTSOCKET sock) {
     return !g_lost[sock];
 }
-static int fake_dropped(SRTSOCKET sock, long long *dropped) {
+static int g_unreadable[SOCKS];
+static int fake_counters(SRTSOCKET sock, long long *dropped, long long *bytes_sent) {
+    if (g_unreadable[sock]) return 0;
     *dropped = g_dropped[sock];
+    *bytes_sent = g_bytes_sent[sock];
     return 1;
 }
-static const reader_transport_t g_transport = {fake_send, fake_connected, fake_dropped};
+static const reader_transport_t g_transport = {fake_send, fake_connected, fake_counters};
 
 static void reset(void) {
     g_now = 1000000;
@@ -72,6 +81,8 @@ static void reset(void) {
     memset(g_send_result, 0, sizeof g_send_result);
     memset(g_lost, 0, sizeof g_lost);
     memset(g_dropped, 0, sizeof g_dropped);
+    memset(g_bytes_sent, 0, sizeof g_bytes_sent);
+    memset(g_unreadable, 0, sizeof g_unreadable);
     readers_init(&g_transport);
 }
 
@@ -296,6 +307,75 @@ static void test_reader_lines_are_limited_and_counted(void) {
     CHECK(logged("Reader refused: 50 more suppressed in the last 10 s (rate limit)") == 1);
 }
 
+static reader_status_t g_status[MAX_READERS];
+
+/* The reader on `port` in a snapshot of `count`, or NULL. */
+static const reader_status_t *listed(int count, int port) {
+    for (int i = 0; i < count; ++i)
+        if (g_status[i].port == port) return &g_status[i];
+    return NULL;
+}
+
+static void test_the_snapshot_lists_every_reader_fed_or_waiting(void) {
+    reset();
+    CHECK(readers_snapshot(g_status) == 0);
+    add(1, "cam/one");
+    g_now += 250;
+    add(2, "nobody");
+    readers_feed_begin(&g_a, 0, "cam/one");
+    int n = readers_snapshot(g_status);
+    CHECK(n == 2);
+    const reader_status_t *one = listed(n, 40001), *two = listed(n, 40002);
+    CHECK(one && two);
+    if (!one || !two) return;
+    CHECK_STR(one->streamid, "cam/one");
+    CHECK_STR(two->streamid, "nobody");
+    CHECK(one->connected_at_ms == 1000000 + WALL_OFFSET);
+    CHECK(two->connected_at_ms == 1000250 + WALL_OFFSET);
+    CHECK(one->bytes_sent == 0 && one->packets_dropped == 0);
+}
+
+/* What libsrt has sent, and what it dropped plus what it had no room for, as of the last
+ * sample. */
+static void test_the_snapshot_has_the_counters_of_the_last_sample(void) {
+    reset();
+    add(1, "cam");
+    readers_feed_begin(&g_a, 0, "cam");
+    g_bytes_sent[1] = 1316;
+    g_dropped[1] = 3;
+    g_send_result[1] = READER_FULL;
+    say(&g_a, "p1");
+    say(&g_a, "p2");
+    run(1000);
+    CHECK(readers_snapshot(g_status) == 1);
+    CHECK(g_status[0].bytes_sent == 1316);
+    CHECK(g_status[0].packets_dropped == 5);
+    g_bytes_sent[1] = 2632;
+    run(1000);
+    CHECK(readers_snapshot(g_status) == 1);
+    CHECK(g_status[0].bytes_sent == 2632);
+    CHECK(g_status[0].packets_dropped == 5);
+    g_unreadable[1] = 1; /* a reading that fails leaves the last one */
+    g_bytes_sent[1] = 9999;
+    run(2000);
+    CHECK(readers_snapshot(g_status) == 1);
+    CHECK(g_status[0].bytes_sent == 2632);
+}
+
+static void test_a_reader_that_left_is_not_in_the_snapshot(void) {
+    reset();
+    add(1, "cam");
+    add(2, "cam");
+    add(3, "cam");
+    readers_feed_begin(&g_a, 0, "cam");
+    g_lost[2] = 1;
+    run(500);
+    int n = readers_snapshot(g_status);
+    CHECK(n == 2 && listed(n, 40001) && !listed(n, 40002) && listed(n, 40003));
+    readers_close_all();
+    CHECK(readers_snapshot(g_status) == 0);
+}
+
 int main(void) {
     test_every_reader_of_the_stream_gets_every_packet_from_when_it_joins();
     test_a_reader_without_a_publisher_is_closed_after_10_s();
@@ -310,5 +390,8 @@ int main(void) {
     test_a_reader_without_a_streamid_is_refused();
     test_shutdown_closes_every_reader_once_and_stops_the_sends();
     test_reader_lines_are_limited_and_counted();
+    test_the_snapshot_lists_every_reader_fed_or_waiting();
+    test_the_snapshot_has_the_counters_of_the_last_sample();
+    test_a_reader_that_left_is_not_in_the_snapshot();
     TEST_SUMMARY("readers");
 }

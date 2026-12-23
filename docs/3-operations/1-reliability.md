@@ -157,6 +157,8 @@ Reader refused peer=127.0.0.1:40113 reason=limit streamid=camera1/main
   of one stream to be named when they lose it together.
 
 The limits are checked twice a second, so a reader is closed up to a second or two after them.
+While a reader is attached, the [status API](../4-reference/1-status-api.md#serve-mode) shows
+what it was sent and what it lost.
 
 ## Silent publishers
 

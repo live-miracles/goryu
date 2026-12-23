@@ -17,7 +17,8 @@ serves readers.
   loopback-only port.
 - **Reader thread** (only with a `reader_port`). Accepts readers, looks at each twice a second
   (gone, waited too long, too slow) and is the only thread that closes one. The packets are sent
-  by the publisher's session thread; there is no thread or queue per reader.
+  by the publisher's session thread; there is no thread or queue per reader. The same look reads
+  each reader's counters for the status API.
 
 ## Modules
 
@@ -61,7 +62,8 @@ lock while holding one of these: a gate per slot, held for one non-blocking send
 lock, which is never held across a libsrt call. The order is gate, then table. The reader thread
 takes a reader out of its slot with both held and closes the socket after releasing them, so a
 send never meets a closed socket and never waits for a close. When a send fails, the session
-only marks the reader. `readers.h` has the details.
+only marks the reader. The status thread copies the table under the table lock alone.
+`readers.h` has the details.
 
 ## Listener
 
@@ -125,7 +127,7 @@ A per-session sampler (`update_stream_srt_counters`, rate-limited to once per
 second per session) reads libsrt's counters under its slot's sampling gate into a plain sample.
 `telemetry_apply` then turns the sample into the stream's state under the stream
 state's lock, and the status thread copies that state and writes the JSON from the
-copy. The sampler runs on the session thread itself, so the status thread
+copy; in serve mode it copies the readers too, as the reader thread last sampled them. The sampler runs on the session thread itself, so the status thread
 never touches libsrt, and the rules in the middle need no libsrt to be tested. Group-level `srt_bstats` leaves several fields empty for a
 bonded group, which is why the status API reports some values per leg only and
 derives the input latency from the legs; see the

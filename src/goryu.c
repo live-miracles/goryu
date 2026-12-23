@@ -262,7 +262,7 @@ int main(int argc, char *argv[]) {
 
     pthread_t status_tid;
     int status_thread_started =
-        status_server_start(opts.status_port, started_at_ms, &status_tid) == 0;
+        status_server_start(opts.status_port, started_at_ms, serving, &status_tid) == 0;
     if (!status_thread_started) {
         set_last_errorf("pthread_create(status) failed");
         relay_logf("pthread_create(status) failed\n");

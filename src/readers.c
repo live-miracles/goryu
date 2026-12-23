@@ -21,10 +21,14 @@ typedef struct reader {
     char ip[INET6_ADDRSTRLEN];
     int port;
     long long joined_ms;
+    long long joined_wall_ms; /* for the status API only */
 
     /* Under the table lock. */
     int feed;                /* the session slot that feeds it, or NO_FEED: it is waiting */
     long long waiting_since; /* while it waits */
+    /* The last sample. The reader thread alone writes them, so it reads them without. */
+    long long bytes_sent;
+    long long lost_packets; /* dropped and refused */
 
     /* Under the gate. */
     long long packets_queued;        /* taken by libsrt, which may still drop them */
@@ -34,8 +38,7 @@ typedef struct reader {
 
     /* The reader thread's own. */
     long long sampled_ms;
-    long long lost_packets; /* dropped and refused, at the last sample */
-    int slow;               /* lost_packets grew at every sample since slow_since */
+    int slow; /* lost_packets grew at every sample since slow_since */
     long long slow_since;
 } reader_t;
 
@@ -119,6 +122,7 @@ void readers_add(SRTSOCKET sock, const char *streamid, const char *ip, int port)
     snprintf(r->ip, sizeof r->ip, "%s", ip);
     r->port = port;
     r->joined_ms = r->waiting_since = r->sampled_ms = now_ms();
+    r->joined_wall_ms = wall_ms();
     int feed = r->feed = feed_of(r->streamid);
     if (feed != NO_FEED) ++g_feeds[feed].version;
     pthread_mutex_unlock(&g_table_mu);
@@ -162,15 +166,19 @@ static void close_reader(int i, const char *reason, const char *error, int only_
     }
 }
 
-/* Once per READER_SAMPLE_INTERVAL_MS: whether the reader lost packets since the last time,
- * and so whether it has been too slow for too long. */
-static int too_slow(reader_t *r, long long refused, long long now) {
+/* Once per READER_SAMPLE_INTERVAL_MS: reads the reader's counters for the status API, and
+ * says whether it lost packets since the last time, and so whether it has been too slow for
+ * too long. */
+static int sample_too_slow(reader_t *r, long long refused, long long now) {
     if (now - r->sampled_ms < READER_SAMPLE_INTERVAL_MS) return 0;
-    long long dropped = 0;
-    if (!g_transport->dropped_total(r->sock, &dropped)) return 0;
+    long long dropped = 0, bytes_sent = 0;
+    if (!g_transport->counters(r->sock, &dropped, &bytes_sent)) return 0;
     r->sampled_ms = now;
     int losing = dropped + refused > r->lost_packets;
+    pthread_mutex_lock(&g_table_mu);
     r->lost_packets = dropped + refused;
+    r->bytes_sent = bytes_sent;
+    pthread_mutex_unlock(&g_table_mu);
     if (losing && !r->slow) r->slow_since = now;
     r->slow = losing;
     return r->slow && now - r->slow_since >= READER_SLOW_LIMIT_MS;
@@ -189,7 +197,7 @@ static void check_reader(int i, long long now) {
         close_reader(i, "send_failed", error, 0);
     } else if (send_state == READER_GONE || !g_transport->connected(r->sock)) {
         close_reader(i, "disconnected", "", 0);
-    } else if (too_slow(r, refused, now)) {
+    } else if (sample_too_slow(r, refused, now)) {
         close_reader(i, "too_slow", "", 0);
     } else {
         pthread_mutex_lock(&g_table_mu);
@@ -213,6 +221,25 @@ void readers_close_all(void) {
     for (int i = 0; i < MAX_READERS; ++i) {
         if (g_readers[i].id) close_reader(i, "shutdown", "", 0);
     }
+}
+
+/* ---- the status thread ---- */
+
+int readers_snapshot(reader_status_t *out) {
+    int n = 0;
+    pthread_mutex_lock(&g_table_mu);
+    for (int i = 0; i < MAX_READERS; ++i) {
+        const reader_t *r = &g_readers[i];
+        if (!r->id) continue;
+        reader_status_t *s = &out[n++];
+        memcpy(s->streamid, r->streamid, sizeof s->streamid);
+        s->port = r->port;
+        s->connected_at_ms = r->joined_wall_ms;
+        s->bytes_sent = r->bytes_sent;
+        s->packets_dropped = r->lost_packets;
+    }
+    pthread_mutex_unlock(&g_table_mu);
+    return n;
 }
 
 /* ---- the session threads ---- */

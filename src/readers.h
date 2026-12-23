@@ -6,6 +6,7 @@
 #include <srt/srt.h>
 
 #include "relay_common.h"
+#include "stream_state.h"
 
 /* Serve mode: the readers attached to Goryu, and the packets sent to them. A reader names a
  * stream by its streamid and is sent every packet the publisher holding that streamid sends,
@@ -23,7 +24,11 @@
  * held for moments and never across a libsrt call. The order is gate, then table, and no
  * other module's lock is taken while holding either. A reader is taken out of its slot with
  * both held, and its socket is closed after both are released (ADR 0011, ADR 0019), so a
- * closed socket is never sent to and a send never waits for a close. */
+ * closed socket is never sent to and a send never waits for a close.
+ *
+ * The status thread reads the table too, with readers_snapshot, under the table lock alone. So
+ * whatever that copies (the slot's id, streamid, port, wall-clock join time, and the counters
+ * of its last sample: bytes sent and packets lost) is written only with the table lock held. */
 
 /* How long a reader stays without a publisher, on arrival and after its publisher is gone
  * (its session ended, not merely silent). It covers an encoder that reconnects, and frees a
@@ -58,9 +63,10 @@ typedef struct reader_transport {
     reader_send_result_t (*send)(SRTSOCKET sock, const char *buf, int len, char *reason,
                                  size_t reason_sz);
     int (*connected)(SRTSOCKET sock);
-    /* The packets libsrt has dropped from the send buffer since the connection began. Returns
-     * 0 when the counters cannot be read. */
-    int (*dropped_total)(SRTSOCKET sock, long long *dropped);
+    /* Since the connection began: the packets libsrt has dropped from the send buffer, and
+     * the payload bytes it has sent (without headers or retransmissions). Returns 0 when the
+     * counters cannot be read. */
+    int (*counters)(SRTSOCKET sock, long long *dropped, long long *bytes_sent);
 } reader_transport_t;
 
 void readers_init(const reader_transport_t *transport);
@@ -78,6 +84,12 @@ void readers_tick(void);
 
 /* Shutdown: closes every reader. The reader thread's last act. */
 void readers_close_all(void);
+
+/* ---- for the status thread ---- */
+
+/* Copies what the status API shows of every reader, fed or waiting, into `out`, which holds
+ * MAX_READERS. Returns how many. */
+int readers_snapshot(reader_status_t *out);
 
 /* ---- for a publisher's session thread ---- */
 

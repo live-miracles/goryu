@@ -44,7 +44,7 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
   the session table has 256 entries, the reader table 512, and a reader may wait or be too
   slow for 10 s). Don't add an unbounded loop, a tight retry or a growing allocation; no tight
   polling.
-- The status thread never calls libsrt; session threads sample and the status
+- The status thread never calls libsrt; session threads (and the reader thread) sample and the status
   thread copies ([ADR 0002](docs/adr/0002-status-thread-never-calls-libsrt.md)).
 - The status port stays bound to `127.0.0.1`. It reports encoder addresses and has no
   authentication ([ADR 0013](docs/adr/0013-status-api-is-loopback-only-and-unauthenticated.md)).
@@ -76,7 +76,7 @@ each header have the detail. Where to start:
 - **Readers (serve mode):** `readers.c` (the table, the limits, the locks in its header),
   `reader_server.c` (libsrt, the reader thread).
 - **Status API:** `stats.c` (reads libsrt) → `telemetry.c` (the rules) → `stream_state.c` →
-  `status_json.c` → `status_api.c`.
+  `status_json.c` → `status_api.c`. Serve mode's readers come from `readers_snapshot`.
 - **Startup and shutdown:** `goryu.c`, `relay_options.c`, `relay_config.c`.
 - **Limits and timeouts:** `relay_common.h`.
 

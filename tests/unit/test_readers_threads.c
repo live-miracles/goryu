@@ -61,11 +61,30 @@ static reader_send_result_t fake_send(SRTSOCKET sock, const char *buf, int len, 
 static int fake_connected(SRTSOCKET sock) {
     return sock % 5 != 0 || rand() % 20 != 0;
 }
-static int fake_dropped(SRTSOCKET sock, long long *dropped) {
+static int fake_counters(SRTSOCKET sock, long long *dropped, long long *bytes_sent) {
     *dropped = sock % 11 == 0 ? now_ms() : 0;
+    *bytes_sent = now_ms();
     return 1;
 }
-static const reader_transport_t g_transport = {fake_send, fake_connected, fake_dropped};
+static const reader_transport_t g_transport = {fake_send, fake_connected, fake_counters};
+
+long long wall_ms(void) {
+    return now_ms();
+}
+
+/* The status thread, copying while readers come, go and are sent to. */
+static atomic_int g_bad_snapshots;
+static void *status(void *arg) {
+    static reader_status_t list[MAX_READERS];
+    (void)arg;
+    while (g_running) {
+        int n = readers_snapshot(list);
+        for (int i = 0; i < n; ++i)
+            if (strncmp(list[i].streamid, "cam/", 4) != 0) ++g_bad_snapshots;
+        usleep(100);
+    }
+    return NULL;
+}
 
 /* Two sessions share each streamid, and the mutex stands in for the tracker's claim. */
 static pthread_mutex_t g_claim[SESSIONS / 2];
@@ -100,6 +119,9 @@ int main(void) {
     for (long i = 0; i < SESSIONS; ++i)
         pthread_create(&threads[i], NULL, session, (void *)i);
 
+    pthread_t status_thread;
+    pthread_create(&status_thread, NULL, status, NULL);
+
     /* This is the reader thread. */
     int sock = 0;
     for (int elapsed = 0; elapsed < RUN_US && sock < MAX_SOCKETS - 10; elapsed += 500) {
@@ -119,6 +141,7 @@ int main(void) {
     g_running = 0;
     for (int i = 0; i < SESSIONS; ++i)
         pthread_join(threads[i], NULL);
+    pthread_join(status_thread, NULL);
 
     int open = 0;
     for (int i = 1; i <= sock; ++i)
@@ -131,5 +154,6 @@ int main(void) {
     CHECK(g_closed_while_sending == 0);
     CHECK(g_sent_by_two == 0);
     CHECK(g_out_of_order == 0);
+    CHECK(g_bad_snapshots == 0);
     TEST_SUMMARY("readers_threads");
 }
