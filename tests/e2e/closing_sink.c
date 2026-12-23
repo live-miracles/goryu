@@ -3,7 +3,7 @@
  * the connection.
  *
  * This is what a downstream looks like when it accepts the connection and then
- * rejects the stream, for example a publish hook refusing an unauthorized stream
+ * rejects the stream, for example its own publish hook refusing an unauthorized stream
  * key. ffmpeg as a listener cannot do it, so scripts/test-e2e.sh uses this. It
  * listens on one port, accepts every caller, keeps the connection open for
  * --hold-ms and closes it. It never reads, so everything the relay sends in that

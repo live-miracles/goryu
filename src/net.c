@@ -52,6 +52,11 @@ int resolve_output_addr(const char *host, int port, struct sockaddr_storage *add
     return resolve_ipv4_addr(host, port, 0, "output", addr, addrlen);
 }
 
+int resolve_publish_hook_addr(const char *host, int port, struct sockaddr_storage *addr,
+                              socklen_t *addrlen) {
+    return resolve_ipv4_addr(host, port, 0, "publish_hook", addr, addrlen);
+}
+
 int resolve_input_bind_addr(const char *host, int port, struct sockaddr_in *sa) {
     memset(sa, 0, sizeof *sa);
     sa->sin_family = AF_INET;

@@ -8,11 +8,12 @@
 # distinct peers on one machine. It is built once into objs/ with the image that
 # scripts/build-local.sh makes; E2E_SKIP_BONDED=1 skips the bonded scenarios.
 # tests/e2e/closing_sink.c, a downstream that accepts the handshake and then drops
-# the connection, is built the same way.
+# the connection, and tests/e2e/hook_server.c, a publish hook whose answer a scenario can
+# change, are built the same way.
 #
 #   bash scripts/test-e2e.sh [scenario ...]    (default: all)
 #
-# Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the bonded caller.
+# Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the programs in tests/e2e/.
 # GORYU_PATH, GORYU_LIB_DIR and E2E_BASE_PORT override the binary, its libraries
 # and the first port used.
 set -uo pipefail
@@ -24,6 +25,7 @@ BASE_PORT="${E2E_BASE_PORT:-24000}"
 PASSPHRASE="e2e-passphrase-0123"
 BONDED="$REPO_DIR/objs/bonded-caller"
 CLOSING_SINK="$REPO_DIR/objs/closing-sink"
+HOOK_SERVER="$REPO_DIR/objs/hook-server"
 
 for tool in ffmpeg curl jq ss; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: $tool is required" >&2; exit 2; }
@@ -73,10 +75,11 @@ wait_for() { # wait_for <timeout-seconds> <command...>
     done
 }
 
-ports() { # ports <scenario-number>: sets IN OUT STATUS
+ports() { # ports <scenario-number>: sets IN OUT STATUS HOOK
     IN=$((BASE_PORT + $1 * 10 + 1))
     OUT=$((BASE_PORT + $1 * 10 + 2))
     STATUS=$((BASE_PORT + $1 * 10 + 3))
+    HOOK=$((BASE_PORT + $1 * 10 + 4))
 }
 
 write_config() { # write_config <file> <passphrase> [<output_passphrase>]
@@ -85,6 +88,23 @@ write_config() { # write_config <file> <passphrase> [<output_passphrase>]
     printf '{"input_host":"127.0.0.1","input_port":%d,"output_host":"127.0.0.1","output_port":%d,"status_port":%d,"passphrase":"%s"%s}\n' \
         "$IN" "$OUT" "$STATUS" "$2" "$extra" >"$1"
 }
+
+# Every part of the hook's URL that must stay out of the log contains "sekret".
+write_hook_config() { # write_hook_config <file>
+    printf '{"input_host":"127.0.0.1","input_port":%d,"output_host":"127.0.0.1","output_port":%d,"status_port":%d,"passphrase":"","publish_hook":"http://127.0.0.1:%d/sekret-path?token=sekret-token"}\n' \
+        "$IN" "$OUT" "$STATUS" "$HOOK" >"$1"
+}
+
+hook_answers() { echo "$1" >"$WORK/hook-answer"; } # hook_answers <HTTP status, hang or wait>
+
+start_hook() { # start_hook <HTTP status, hang or wait>; sets HOOK_PID
+    hook_answers "$1"
+    "$HOOK_SERVER" --port "$HOOK" --answer-file "$WORK/hook-answer" >>"$WORK/hook.log" 2>&1 &
+    HOOK_PID=$!
+    PIDS+=("$HOOK_PID")
+    wait_for 5 hook_listening || echo "start_hook: nothing listening on tcp/$HOOK after 5 s" >&2
+}
+hook_listening() { [[ -n "$(ss -Hltn "sport = :$HOOK")" ]]; }
 
 status() { curl -fsS --max-time 2 "http://127.0.0.1:$STATUS/status"; }
 # stream_jq <streamid> <jq expression over the stream's entry>
@@ -183,6 +203,15 @@ log_has() { grep -q -- "$1" "$2"; }
 # log_has_rejection <reason=...> <streamid=...> <log>: a "Rejected handshake" line from a
 # loopback peer that carries both.
 log_has_rejection() { grep -E -q -- "Rejected handshake peer=127\\.0\\.0\\.[12]:[0-9]+ $1 $2\$" "$3"; }
+log_lacks() { ! grep -q -- "$1" "$2"; }
+# The time of the first line that matches, in ms.
+log_time_ms() { date -d "$(grep -m1 -- "$1" "$2" | sed 's/^\[\([^]]*\)\].*/\1/')" +%s%3N; }
+# log_gap_at_most <ms> <first pattern> <second pattern> <log>
+log_gap_at_most() {
+    local gap=$(($(log_time_ms "$3" "$4") - $(log_time_ms "$2" "$4")))
+    echo "gap=${gap}ms" >&2
+    ((gap >= 0 && gap <= $1))
+}
 exited_within() { # exited_within <pid> <seconds>
     wait_for "$2" bash -c "! kill -0 $1 2>/dev/null"
 }
@@ -297,6 +326,10 @@ a passphrase longer than 79 characters|{"input_host":"127.0.0.1","input_port":$I
 a duplicate key|{$six,"input_host":"127.0.0.2"}
 a nested object|{$six,"extra":{"output_passphrase":""}}
 text after the object|{$six} {$six}
+a publish_hook that is not http|{$six,"publish_hook":"https://127.0.0.1/"}
+a publish_hook with a bad port|{$six,"publish_hook":"http://127.0.0.1:65536/"}
+a publish_hook with userinfo|{$six,"publish_hook":"http://user:pw@127.0.0.1/"}
+a publish_hook host that does not resolve|{$six,"publish_hook":"http://$(printf 'h%.0s' $(seq 1 70)).invalid/"}
 a missing comma|{"input_host":"127.0.0.1" "input_port":$IN,"output_host":"127.0.0.1","output_port":$OUT,"status_port":$STATUS,"passphrase":""}
 EOF
 }
@@ -387,7 +420,7 @@ scenario_downstream_drops() {
     start_goryu "$WORK/c.json" "$WORK/g.log"
     LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" --hold-ms 50 >"$WORK/closing-sink.log" 2>&1 &
     PIDS+=("$!")
-    check "the closing sink is listening" wait_for 5 ss -Hlnu "sport = :$OUT"
+    check "the closing sink is listening" wait_for 5 sink_listening
     PUB_RATE=4M start_pub "demo/drop"
     check "the downstream accepted the relay's connection" wait_for 10 log_has "accepted" "$WORK/closing-sink.log"
     check "send failures are retried with the first delay" wait_for 15 log_has "Output send retry .* failures=1 retry_ms=1000" "$WORK/g.log"
@@ -859,11 +892,274 @@ scenario_status_small_stack() {
     check "the relay is still alive" kill -0 "$GPID"
 }
 
+# --- the publish hook -------------------------------------------------------
+
+# start_kind <plain|bonded> <streamid>: a publisher of that kind; sets PUB_PID
+start_kind() { if [[ "$1" == bonded ]]; then start_bonded "$2"; else start_pub "$2"; fi; }
+
+hook_decides() { # hook_decides <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 403
+    # Says "accepted" for any connection the relay makes downstream.
+    LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" >"$WORK/closing-sink.log" 2>&1 &
+    local closing_sink=$!
+    PIDS+=("$closing_sink")
+    check "the closing sink is listening" wait_for 5 sink_listening
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    check "the startup log names the hook's host and port" log_has "Publish hook on: asking 127.0.0.1:$HOOK " "$WORK/g.log"
+
+    start_kind "$1" demo/no
+    check "a publisher the hook refuses is logged with the status" wait_for 10 log_has \
+        "Publisher refused peer=127\\.0\\.0\\.[12]:[0-9]* reason=hook_refused status=403 streamid=demo/no\$" "$WORK/g.log"
+    check "it is disconnected" exited_within "$PUB_PID" 10
+    check "it has no stream" no_stream demo/no
+    sleep 1
+    check "and no downstream connection was made" log_lacks accepted "$WORK/closing-sink.log"
+    check "the hook got the streamid and the address in a POST" log_has \
+        'request=POST /sekret-path?token=sekret-token HTTP/1.1 body={"streamid":"demo/no","ip":"127\.0\.0\.[12]"}$' "$WORK/hook.log"
+
+    kill "$closing_sink"; wait "$closing_sink" 2>/dev/null
+    start_sink
+    hook_answers 200
+    start_kind "$1" demo/yes
+    check "a publisher the hook allows is forwarded" wait_for 10 active_and_connected demo/yes
+    check "bytes keep growing" forwarding demo/yes
+    check "the hook was asked once per publisher" bash -c "[ \$(wc -l <'$WORK/hook.log') -eq 2 ]"
+    hook_answers 403
+    check "a later refusal does not touch a running stream" forwarding demo/yes
+    check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
+}
+scenario_hook() { ports 29; hook_decides plain; }
+scenario_bonded_hook() { ports 30; hook_decides bonded; }
+
+scenario_hook_off() {
+    ports 31
+    printf '{"input_host":"127.0.0.1","input_port":%d,"output_host":"127.0.0.1","output_port":%d,"status_port":%d,"passphrase":"","publish_hook":""}\n' \
+        "$IN" "$OUT" "$STATUS" >"$WORK/c.json"
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    check "an empty publish_hook is off, and the log says so" log_has "Publish hook off" "$WORK/g.log"
+    start_pub demo/key
+    check "publishers are forwarded without asking" wait_for 10 active_and_connected demo/key
+}
+
+# A hook that is down or hangs refuses newcomers only.
+scenario_hook_down() {
+    ports 32
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/live
+    check "a stream is up" wait_for 10 active_and_connected demo/live
+
+    hook_answers hang
+    start_pub demo/hang
+    check "the hook has the question and does not answer" wait_for 10 log_has '"streamid":"demo/hang"' "$WORK/hook.log"
+    check "the live stream keeps flowing meanwhile" forwarding demo/live
+    check "a hook that never answers refuses the publisher" wait_for 5 log_has \
+        'Publisher refused .* reason=hook_failed error="timed out waiting for the reply" streamid=demo/hang$' "$WORK/g.log"
+    check "within the 2 s deadline" log_gap_at_most 2200 "Accepted .*streamid=demo/hang" "Publisher refused .*streamid=demo/hang" "$WORK/g.log"
+    check "and it is disconnected" exited_within "$PUB_PID" 10
+
+    kill "$HOOK_PID"; wait "$HOOK_PID" 2>/dev/null
+    start_pub demo/down
+    check "a hook that is down refuses the publisher" wait_for 10 log_has \
+        'Publisher refused .* reason=hook_failed error="connect: Connection refused" streamid=demo/down$' "$WORK/g.log"
+    check "without waiting for the deadline" log_gap_at_most 1000 "Accepted .*streamid=demo/down" "Publisher refused .*streamid=demo/down" "$WORK/g.log"
+    check "and it is disconnected too" exited_within "$PUB_PID" 10
+    check "neither has a stream" stream_count_is 1
+    check "the live stream still flows" forwarding demo/live
+    check "and never lost its downstream" field_is demo/live .retryFailures 0
+
+    start_hook 200
+    start_pub demo/back
+    check "publishers are allowed again once the hook is back" wait_for 10 active demo/back
+    check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
+}
+
+# The hook is asked before the claim: a refused publisher must not close a stale session.
+hook_guards_a_stale_stream() { # hook_guards_a_stale_stream <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    if [[ "$1" == bonded ]]; then start_silent_bonded demo/stale; else start_silent_pub demo/stale; fi
+    check "the silent publisher is accepted" wait_for 10 active demo/stale
+    sleep 3 # as in scenario_takeover: a duplicate that is let in now would take over
+    hook_answers 403
+    start_kind "$1" demo/stale
+    check "the newcomer is refused by the hook" wait_for 10 log_has "Publisher refused .* status=403 streamid=demo/stale" "$WORK/g.log"
+    check "the stale stream ends by its own silence limit" wait_for 12 log_has "Connection closed .*streamid=demo/stale reason=input_silent" "$WORK/g.log"
+    check "and was not taken over" log_lacks "Duplicate publisher" "$WORK/g.log"
+}
+scenario_hook_takeover() { ports 33; hook_guards_a_stale_stream plain; }
+scenario_bonded_hook_takeover() { ports 34; hook_guards_a_stale_stream bonded; }
+
+scenario_hook_shutdown() {
+    ports 35
+    write_hook_config "$WORK/c.json"
+    start_hook hang
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/wait
+    check "a request is pending" wait_for 10 log_has '"streamid":"demo/wait"' "$WORK/hook.log"
+    local t0 t1 rc=0
+    t0="$(date +%s%3N)"
+    kill -TERM "$GPID"
+    check "SIGTERM with a pending request exits" exited_within "$GPID" 6
+    t1="$(date +%s%3N)"
+    check "within the deadline (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
+    wait "$GPID" 2>/dev/null || rc=$?
+    check "and exits with status 0" test "$rc" -eq 0
+}
+
+# A publisher that leaves while its question is pending must not claim the stream or make a
+# downstream connection once the hook allows it. The answer is held back until the relay has
+# had time to see it leave, and still has to arrive within the hook's 2 s.
+hook_outlives_its_publisher() { # hook_outlives_its_publisher <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook wait
+    LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" >"$WORK/closing-sink.log" 2>&1 &
+    PIDS+=("$!")
+    check "the closing sink is listening" wait_for 5 sink_listening
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/gone
+    check "a request is pending" wait_for 10 log_has '"streamid":"demo/gone"' "$WORK/hook.log"
+    # Either publisher has to close its connection, or the relay sees nothing for 5 s. The
+    # bonded caller does when its input ends, so its ffmpeg is the one to stop.
+    local source="$PUB_PID"
+    [[ "$1" == bonded ]] && source="${PIDS[${#PIDS[@]} - 2]}"
+    kill "$source"
+    # Not waiting for the process: libsrt's cleanup in it can take about a second.
+    sleep 0.8
+    hook_answers 200
+    check "the session ends when the answer comes, and says why" wait_for 5 log_has \
+        "Publisher dropped after the publish hook answered peer=127\\.0\\.0\\.[12]:[0-9]* reason=input_disconnected streamid=demo/gone\$" "$WORK/g.log"
+    sleep 1
+    check "no downstream connection was made" log_lacks accepted "$WORK/closing-sink.log"
+    check "it has no stream" no_stream demo/gone
+}
+scenario_hook_departed() { ports 43; hook_outlives_its_publisher plain; }
+scenario_bonded_hook_departed() { ports 44; hook_outlives_its_publisher bonded; }
+
+# An answer that allows the publisher after shutdown began ends the session too.
+scenario_hook_shutdown_answered() {
+    ports 45
+    write_hook_config "$WORK/c.json"
+    start_hook wait
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/wait
+    check "a request is pending" wait_for 10 log_has '"streamid":"demo/wait"' "$WORK/hook.log"
+    kill -TERM "$GPID"
+    sleep 0.3
+    hook_answers 200
+    check "SIGTERM exits" exited_within "$GPID" 6
+    check "the dropped publisher is logged" log_has \
+        "Publisher dropped after the publish hook answered .* reason=shutdown streamid=demo/wait\$" "$WORK/g.log"
+    check "and no downstream connect was tried" log_lacks "srt_connect" "$WORK/g.log"
+}
+
+# The hook is asked again before a downstream reconnect, so a key revoked while its stream
+# is up ends the session once the downstream drops the stream, and not before.
+hook_revokes_a_live_stream() { # hook_revokes_a_live_stream <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/live
+    check "a stream is up" wait_for 10 active_and_connected demo/live
+    hook_answers 403
+    check "it keeps flowing after the key is revoked" forwarding demo/live
+    sleep 3
+    check "and still does later" forwarding demo/live
+    check "nobody asked while it was connected" hook_requests_are 1
+
+    kill "$SINK_PID"; wait "$SINK_PID" 2>/dev/null
+    check "the session ends once the downstream drops the stream" wait_for 15 log_has \
+        "Connection closed .*streamid=demo/live reason=hook_refused" "$WORK/g.log"
+    check "the publisher is disconnected" exited_within "$PUB_PID" 10
+    check "the stream is gone" no_stream demo/live
+    check "the hook was asked once more" hook_requests_are 2
+    check "and no reconnect was tried" log_lacks "srt_connect failed" "$WORK/g.log"
+}
+hook_requests_are() { [[ "$(wc -l <"$WORK/hook.log")" -eq "$1" ]]; }
+scenario_hook_revoked() { ports 36; hook_revokes_a_live_stream plain; }
+scenario_bonded_hook_revoked() { ports 37; hook_revokes_a_live_stream bonded; }
+
+# A broken hook must not end a live stream, which is the opposite of its effect on a new one.
+hook_down_reconnects() { # hook_down_reconnects <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/live
+    check "a stream is up" wait_for 10 active_and_connected demo/live
+    kill "$HOOK_PID"; wait "$HOOK_PID" 2>/dev/null
+    kill "$SINK_PID"; wait "$SINK_PID" 2>/dev/null
+    check "the downstream's loss is noticed" wait_for 10 log_has "Output send retry streamid=demo/live" "$WORK/g.log"
+    start_sink
+    check "the stream recovers with the hook down" wait_for 25 active_and_connected demo/live
+    check "bytes keep growing" forwarding demo/live
+    check "the failed question is logged with its cause" log_has \
+        'Publish hook failed, reconnecting anyway peer=127\.0\.0\.[12]:[0-9]* error="connect: Connection refused" streamid=demo/live$' "$WORK/g.log"
+    check "the publisher never left" kill -0 "$PUB_PID"
+    check "and its session is the same one" log_lacks "Connection closed" "$WORK/g.log"
+    check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
+}
+scenario_hook_down_reconnect() { ports 38; hook_down_reconnects plain; }
+scenario_bonded_hook_down_reconnect() { ports 39; hook_down_reconnects bonded; }
+
+# The session does not read its input while it asks (1 s) or connects (3 s). A duplicate that
+# waits through both must not find the stream stale. It has to begin its 5 s wait just after
+# the stall begins, or it is rejected before a stall that is too long would show, so the
+# hook hangs for the running session's question only.
+hook_stall_is_not_stale() { # hook_stall_is_not_stale <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_goryu "$WORK/c.json" "$WORK/g.log" # and no downstream: a connect takes its 3 s
+    start_kind "$1" demo/key
+    local holder="$PUB_PID"
+    check "the downstream is retried" wait_for 20 log_has "retry_ms=2000" "$WORK/g.log"
+    hook_answers hang
+    check "the hook hangs before the next reconnect" wait_for 5 log_has "answer=hang" "$WORK/hook.log"
+    hook_answers 200
+    start_kind "$1" demo/key
+    check "a duplicate waits and is rejected" wait_for 12 log_has "Duplicate publisher rejected for active streamid=demo/key" "$WORK/g.log"
+    check "the running session's question timed out" log_has \
+        'Publish hook failed, reconnecting anyway .* error="timed out waiting for the reply" streamid=demo/key$' "$WORK/g.log"
+    check "and its connect timed out while the duplicate waited" log_has "retry_ms=4000" "$WORK/g.log"
+    check "the flowing stream was not taken over" log_lacks takeover "$WORK/g.log"
+    check "its publisher is still connected" kill -0 "$holder"
+    check "and active" active demo/key
+}
+scenario_hook_stall() { ports 40; hook_stall_is_not_stale plain; }
+scenario_bonded_hook_stall() { ports 41; hook_stall_is_not_stale bonded; }
+
+# Shutdown while a running session asks: it must not go on to a 3 s connect afterwards.
+scenario_hook_reconnect_shutdown() {
+    ports 42
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/key
+    check "the first connect fails" wait_for 10 log_has "retry_ms=1000" "$WORK/g.log"
+    hook_answers hang
+    check "a request before the reconnect is pending" wait_for 5 log_has "answer=hang" "$WORK/hook.log"
+    local t0 t1
+    t0="$(date +%s%3N)"
+    kill -TERM "$GPID"
+    check "SIGTERM exits" exited_within "$GPID" 6
+    t1="$(date +%s%3N)"
+    check "without a connect after the answer (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
+}
+
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
-    bonded_abrupt_end long_output_streamid status_small_stack)
+    bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
+    hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
+    hook_departed bonded_hook_departed hook_shutdown_answered)
 SELECTED=("${@:-${ALL[@]}}")
 
 for name in "${SELECTED[@]}"; do
@@ -879,8 +1175,12 @@ for name in "${SELECTED[@]}"; do
         echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the closing sink could not be built"); echo "  FAIL  closing sink is available"
         continue
     fi
+    if [[ "$name" == *hook* ]] && ! { build_test_tool closing-sink && build_test_tool hook-server; }; then
+        echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the hook server could not be built"); echo "  FAIL  hook server is available"
+        continue
+    fi
     echo "== $name"
-    : >"$WORK/sink.log"; : >"$WORK/pub.log"; : >"$WORK/bonded.log"
+    : >"$WORK/sink.log"; : >"$WORK/pub.log"; : >"$WORK/bonded.log"; : >"$WORK/hook.log"
     failed_before=$FAIL
     SNAPSHOT_TAKEN=
     "scenario_$name"
@@ -894,6 +1194,8 @@ for name in "${SELECTED[@]}"; do
         tail -n 20 "$WORK/sink.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
         echo "  --- bonded caller log, last 20 lines"
         tail -n 20 "$WORK/bonded.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
+        echo "  --- hook server log, last 20 lines"
+        tail -n 20 "$WORK/hook.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
         echo "  --- status"
         status 2>/dev/null | jq -c . 2>/dev/null | cut -c1-2000 | sed 's/^/  | /'
     fi

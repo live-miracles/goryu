@@ -84,4 +84,6 @@ with the port and streamid from the table.
   so a wrong streamid or token shows in the [status API](../4-reference/1-status-api.md)
   and the log rather than as a silent drop. See
   [Downstream retry](../3-operations/1-reliability.md#downstream-retry).
+  To refuse such a publisher at Goryu instead, use a
+  [publish hook](1-configuration.md#publish-hook).
 - **Same host:** `input_port` must differ from the server's SRT port.

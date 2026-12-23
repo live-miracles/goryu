@@ -8,12 +8,13 @@ mechanism below is bounded.
 
 If the downstream SRT server is unreachable, or rejects the publish, the session
 retries in the background with backoff: 1, 2, 4, 8, then 16 seconds, staying at
-16 s thereafter. The encoder's input connection is kept open while it retries.
+16 s thereafter. The encoder's input connection is kept open while it retries, unless the
+[publish hook](#before-a-reconnect) answers `403` when Goryu asks again before a reconnect.
 The connect attempt itself times out after 3 s.
 
 The same backoff applies when the connection succeeds but the first send fails.
 That is what a downstream looks like when it accepts the SRT handshake and then
-rejects the stream afterwards, for example a publish hook refusing an
+rejects the stream afterwards, for example the downstream's publish hook refusing an
 unauthorized stream key. Without backoff that case reconnected every 10 to 40 ms
 indefinitely in production.
 
@@ -41,6 +42,82 @@ A second connection with a streamid that is already active waits up to 5 s:
 This lets an encoder that crashed and reconnected recover quickly, without
 letting a second encoder hijack a stream that is still flowing.
 
+## Publish hook
+
+With [`publish_hook`](../2-usage/1-configuration.md#publish-hook) set, every new publisher
+waits for the hook's answer before it claims its streamid, so a refused one never waits as
+a duplicate and never takes over a stale stream.
+
+The question has 2 s in total for the connection, the request and the reply, and is asked
+once. The session holds one of the 256 table entries while it waits, and shutdown waits
+for the session, so the limit is short; an encoder reconnects by itself anyway. Each
+session asks from its own thread, so a slow hook delays no other stream.
+
+A publisher that was allowed but disconnected while the question was pending ends there,
+without claiming the stream or connecting downstream, and so does one whose answer comes
+after shutdown began:
+
+```
+Publisher dropped after the publish hook answered peer=10.0.1.20:51234 reason=input_disconnected streamid=camera1/main
+```
+
+`reason` is `input_disconnected` or `shutdown`. Only a disconnect the relay has noticed
+counts: a link that just went dead is noticed after SRT's idle timeout of 5 s.
+
+**When the hook is down or does not answer, new publishers are refused** and running
+streams go on, also through a [downstream reconnect](#before-a-reconnect). An encoder that drops while the hook is down cannot come back
+until the hook does, so run it as carefully as Goryu itself.
+
+At startup the log says `Publish hook on: asking <host>:<port> about each new publisher`,
+or `Publish hook off`. A refusal is one line:
+
+```
+Publisher refused peer=10.0.1.20:51234 reason=hook_refused status=403 streamid=camera1/main
+Publisher refused peer=10.0.1.20:51234 reason=hook_failed error="connect: Connection refused" streamid=camera1/main
+```
+
+- `reason=hook_refused`: the hook answered, with `status`.
+- `reason=hook_failed`: there was no answer to go by, and `error` says why
+  (`timed out waiting for the reply`, `the reply is not HTTP/1.x`, ...).
+- At most 12 such lines per 30 s for the whole process, since a refused encoder may
+  reconnect in a loop, then `Publisher refused: N more suppressed in the last 30 s (rate
+  limit)` when the window ends.
+
+A refused publisher does not appear in the status API: it never had a stream. The hook's
+path and query are never logged.
+
+### Before a reconnect
+
+A running session asks the hook again before each attempt to reconnect its downstream (not
+before its first connect, which the check above covers). Without this, a key revoked while
+its stream was up left the encoder looking healthy, while Goryu retried a downstream that
+refused it every 16 s for as long as the encoder sent.
+
+- `403` ends the session and disconnects the publisher:
+  `Connection closed ... reason=hook_refused`.
+- Anything else reconnects as usual. A broken or restarting hook must not end a live
+  stream, so here the rule is the opposite of the one for a new publisher. Unless the answer
+  was `200` it is logged:
+
+```
+Publish hook failed, reconnecting anyway peer=10.0.1.20:51234 error="connect: Connection refused" streamid=camera1/main
+Publish hook failed, reconnecting anyway peer=10.0.1.20:51234 status=500 streamid=camera1/main
+```
+
+At most 12 such lines per 30 s for the whole process, then `Publish hook failed: N more
+suppressed in the last 30 s (rate limit)`.
+
+The [retry backoff](#downstream-retry) paces the questions, one per attempt, and nothing is
+asked while the downstream is connected. **Revoking a key therefore does not end a healthy
+stream**: the downstream has to drop it first.
+
+This question has 1 s, not 2 s. The session does not read its input while it asks, nor while
+it connects (up to 3 s), and a [duplicate publisher](#duplicate-publishers) may take over a
+stream whose input has been silent for 5 s. With 2 s the two add up to that limit; with a
+2.5 s question directly followed by the connect, a test duplicate did take over a flowing
+stream. The session also reads its input between the question and the connect, which starts
+the 5 s again and lets a session that was closed meanwhile end without connecting.
+
 ## Silent publishers
 
 A publisher whose connection stays up but sends no packet for 10 s is closed
@@ -62,7 +139,7 @@ streamid is not counted.
 ## Clock steps
 
 The waits and timers above (the retry backoff, the 10 s healthy period, the 5 s stale
-test, the 10 s silence limit, the once-a-second sampling and the log windows) run on the monotonic clock, so
+test, the 10 s silence limit, the once-a-second sampling, the publish hook's 2 s and 1 s and the log windows) run on the monotonic clock, so
 setting the system clock (an NTP step at boot, a VM resuming) does not delay a retry
 by the length of the step or make a flowing stream look stale. The timestamps in the
 [status API](../4-reference/1-status-api.md) (`startedAtMs`, `updatedAtMs`,
@@ -94,8 +171,9 @@ per second for 16 minutes, which loaded a small host enough to starve
 `systemd-journald` and take down its SSH and networking. The cap makes that
 failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
 own lines are not capped: they come once per connection or per downstream retry.
-Callers that fail the handshake are the exception, and have their own limit
-(see below).
+Callers that fail the handshake ([below](#rejected-handshakes)), publishers refused by
+the [publish hook](#publish-hook) and a hook that fails before a reconnect are the exceptions,
+and have their own limits.
 
 ## Refused SRT options
 
@@ -160,7 +238,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
   unlogged; the lines that are written still name distinct callers one at a time,
   and a rule that bans on the first line is not affected. Restrict who can reach
   the UDP port at the edge when guessing is a real concern.
-- If libsrt cannot install the hook at startup, Goryu logs
+- If libsrt cannot install the listen callback at startup, Goryu logs
   `srt_listen_callback: ...` and runs without these lines.
 
 A fail2ban filter for a systemd journal (`/etc/fail2ban/filter.d/goryu.conf`):

@@ -3,7 +3,7 @@
 ## Project overview
 
 Goryu is a small SRT bonding relay for Linux: one C binary (about 2,800 lines on
-top of libsrt 1.5.6) with a JSON config of six fields (plus an optional destination passphrase) and a loopback JSON status
+top of libsrt 1.5.6) with a JSON config of six fields (plus an optional destination passphrase and publish hook) and a loopback JSON status
 API. It accepts a bonded SRT socket group, or an ordinary single-link SRT
 caller, on one listener, merges the legs into one deduplicated MPEG-TS stream and
 forwards it to a downstream SRT server under the same `streamid`.
@@ -29,8 +29,8 @@ Bunryu is a consumer you cannot see from this repo, so these are interfaces:
   example, a bonded input leaves `bandwidthMbps`..`rcvBufMs` null and a failed
   leg disappears from `legs[]`). Adding a field is safe; anything else is a
   breaking change ([ADR 0003](docs/adr/0003-bunryu-compatibility-contract.md)).
-- **The `goryu.json` keys** (six required, and the optional `output_passphrase`) and the
-  two-URI command line.
+- **The `goryu.json` keys** (six required, and the optional `output_passphrase` and
+  `publish_hook`) and the two-URI command line.
 
 ## Highest priority: stability and reliability
 
@@ -40,7 +40,7 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
 - One bad stream must not affect another or crash the process. A session failure
   ends that session, not the relay.
 - Every retry, wait and buffer is bounded (backoff caps at 16 s, the takeover
-  wait is 5 s, a status client gets 2 s, the session table has 256 entries). Don't add an unbounded loop,
+  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect, the session table has 256 entries). Don't add an unbounded loop,
   a tight retry or a growing allocation; no tight polling.
 - The status thread never calls libsrt; session threads sample and the status
   thread copies ([ADR 0002](docs/adr/0002-status-thread-never-calls-libsrt.md)).
@@ -68,7 +68,8 @@ Every failure or recovery path should leave a line that explains it afterwards.
   addresses appear in them. `relay_logf` writes control characters as `?`, so a
   caller's streamid cannot forge a line; don't write to stderr around it. The passphrase must not: log a URI only through
   `redact_srt_uri()`, and never put a config value in an error message (config
-  errors name the key and the passphrase's length, nothing more).
+  errors name the key and the passphrase's length, nothing more). The publish hook's URL may
+  hold a token: log its host and port only.
 
 ## Code map
 
@@ -80,7 +81,8 @@ Navigation only; correct an entry when a change makes it stale.
   `SRT_BONDING_STATUS_PORT` override turned into one options struct; pure, so a
   refusal is a message and is unit-tested.
 - `src/session.c` - one session thread (`session_main`): the order a session lives in
-  (open the input, claim the stream, connect the output, the read/send loop, release);
+  (open the input, ask the publish hook, claim the stream, connect the output, the read/send loop, release);
+  a publisher that left, or a shutdown that began, while the hook was asked ends before the claim;
   `session_spawn` starts it.
 - `src/input.c` - a session's connection to the publisher (`input_open`, `input_recv`,
   `input_connected`): the streamid (the connection's, else the downstream URI's), and
@@ -95,7 +97,15 @@ Navigation only; correct an entry when a change makes it stale.
   send, the healthy period, and the tracker and stream telemetry kept in step. It
   reaches libsrt only through an `output_transport_t`; `src/srt_output.c` is the libsrt
   one (socket options, connect, reject reason, send). Unit-tested with a scripted
-  transport and a fake clock.
+  transport and a fake clock. An `output_permission_t` (the publish hook, wired in `session.c`;
+  scripted in the tests) is asked before every attempt but the first, one call before the
+  connect, and can refuse it (`OUTPUT_REFUSED`), which ends the session.
+- `src/publish_hook.c` - the operator's publish hook: `publish_hook_ask` (one HTTP request
+  under one deadline the caller gives; the result separates 200, 403, any other status and
+  "could not be asked") and `publish_hook_admits`, the rule for a new publisher with its
+  rate-limited refusal line, and `publish_hook_allows_reconnect`, the opposite rule for a
+  running session: only a 403 refuses ([ADR 0020](docs/adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)).
+  Unit-tested against a TCP server on loopback.
 - `src/tracker.c` - a session's place in the relay (slot table, `tracker_*`): its
   sockets (how one thread closes another's, how shutdown waits for all of them), the
   streamid it holds, the duplicate wait and takeover (`tracker_acquire_stream`), and
@@ -128,13 +138,13 @@ Navigation only; correct an entry when a change makes it stale.
   the monotonic `now_ms` for every decision, `wall_ms` for status timestamps),
   `backoff.c` (retry delays and one session's retry state, unit-tested),
   `ratelimit.c` (a window that lets a few events through and counts the rest,
-  unit-tested; it bounds the bonded leg join/leave and the status-client log lines and
+  unit-tested; it bounds the bonded leg join/leave, refused-publisher and status-client log lines and
   libsrt's own log cap), `relay_common.h`
   (limits).
 - `scripts/` - `build-local.sh` (Docker build into `objs/`), `build-release.sh`
   (archive + checksums into `build/`), `goryu.Dockerfile` (pinned base image and
   libsrt commit), `run.sh`, `smoke-test.sh`, `test-unit.sh`, `test-e2e.sh`,
-  `test-docker.sh`, `format.sh`. `tests/unit/` holds the unit tests and `tests/e2e/` the bonded test caller.
+  `test-docker.sh`, `format.sh`. `tests/unit/` holds the unit tests and `tests/e2e/` the bonded test caller, the closing sink and the hook server.
 - `docker/` - `Dockerfile` (runtime image that installs a published release; not the
   build image above), `compose.yaml` (MediaMTX + Goryu, and a bonded test sender under
   the `demo` profile), `goryu.json` (its example config), `README.dockerhub.md` (the Docker
@@ -219,14 +229,14 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
 
 - `bash scripts/test-unit.sh` - no Docker, a few seconds. Pure modules: config and
   URI parsing, passphrase rules, redaction, backoff, JSON writers, the deadline-bound send, the telemetry rules, the status JSON
-  (every null rule), the stream state table, the command line, the log line.
+  (every null rule), the stream state table, the command line, the log line, the publish hook's HTTP client.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds, starts the binary from
   `goryu.json`, checks the usage failure, the status endpoint and the pid.
-- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about three minutes) - the
+- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about seven minutes) - the
   relay with real publishers and downstreams: forwarding, retry and recovery,
   duplicate rejection and stale takeover, passphrase handling, shutdown, bad config,
   connection churn, a downstream that accepts and then drops (`tests/e2e/closing_sink.c`),
-  and bonded input via `tests/e2e/bonded_caller.c`.
+  the publish hook (`tests/e2e/hook_server.c`), and bonded input via `tests/e2e/bonded_caller.c`.
 
 Run all three for a code change. Rules:
 

@@ -63,6 +63,35 @@ int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_
     return 0;
 }
 
+int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
+                   size_t path_sz) {
+    static const char scheme[] = "http://";
+    for (const char *c = url; *c; ++c) {
+        if (*c <= 0x20 || *c >= 0x7f || *c == '#') return -1;
+    }
+    if (strncmp(url, scheme, sizeof scheme - 1) != 0) return -1;
+
+    const char *h = url + sizeof scheme - 1;
+    size_t hlen = strspn(h, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_");
+    if (hlen == 0 || hlen >= host_sz) return -1;
+    memcpy(host, h, hlen);
+    host[hlen] = '\0';
+
+    const char *p = h + hlen;
+    *port = 80;
+    if (*p == ':') {
+        size_t digits = strspn(p + 1, "0123456789");
+        if (digits == 0 || digits > 5) return -1;
+        *port = atoi(p + 1);
+        if (*port < 1 || *port > 65535) return -1;
+        p += 1 + digits;
+    }
+    if (*p && *p != '/' && *p != '?') return -1; /* userinfo, "[::1]", "80x" */
+
+    int n = snprintf(path, path_sz, "%s%s", *p == '/' ? "" : "/", p);
+    return n > 0 && (size_t)n < path_sz ? 0 : -1;
+}
+
 static int is_hex(char c) {
     return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
 }
@@ -193,12 +222,13 @@ typedef struct known_key {
 
 /* In the order they are checked, so the first problem reported is the first key's. */
 static const known_key_t KNOWN_KEYS[] = {
-    {STRING_KEY(input_host)},        {INT_KEY(input_port)},  {STRING_KEY(output_host)},
-    {INT_KEY(output_port)},          {INT_KEY(status_port)}, {STRING_KEY(passphrase)},
-    {STRING_KEY(output_passphrase)},
+    {STRING_KEY(input_host)},        {INT_KEY(input_port)},      {STRING_KEY(output_host)},
+    {INT_KEY(output_port)},          {INT_KEY(status_port)},     {STRING_KEY(passphrase)},
+    {STRING_KEY(output_passphrase)}, {STRING_KEY(publish_hook)},
 };
 #define KNOWN_KEY_COUNT (sizeof KNOWN_KEYS / sizeof KNOWN_KEYS[0])
-#define OUTPUT_PASSPHRASE_KEY (KNOWN_KEY_COUNT - 1) /* the only optional key */
+#define OUTPUT_PASSPHRASE_KEY 6
+#define FIRST_OPTIONAL_KEY OUTPUT_PASSPHRASE_KEY /* the keys before it are required */
 
 static int syntax_error(char *err, size_t err_sz, const char *json, const char *at,
                         const char *what) {
@@ -443,10 +473,9 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
     if (scan_config(json, cfg, seen, usable, err, err_sz) != 0) return -1;
 
     for (size_t i = 0; i < KNOWN_KEY_COUNT; ++i) {
-        /* output_passphrase is optional. Present means the downstream has its own
-         * passphrase, "" included; a key that is present but not a string is an
-         * error, not "absent". */
-        if (i == OUTPUT_PASSPHRASE_KEY && !seen[i]) continue;
+        /* An optional key that is present but not a usable string is an error, not
+         * "absent". */
+        if (i >= FIRST_OPTIONAL_KEY && !seen[i]) continue;
         int in_range =
             KNOWN_KEYS[i].is_int ? port_in_range(*(int *)((char *)cfg + KNOWN_KEYS[i].offset)) : 1;
         if (!seen[i] || !usable[i] || !in_range) {
@@ -455,6 +484,7 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
         }
     }
 
+    /* Present means the downstream has its own passphrase, "" included. */
     if (seen[OUTPUT_PASSPHRASE_KEY]) {
         cfg->output_passphrase_explicit = 1;
     } else {
@@ -463,6 +493,14 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
 
     if (check_passphrase("passphrase", cfg->passphrase, err, err_sz) != 0) return -1;
     if (check_passphrase("output_passphrase", cfg->output_passphrase, err, err_sz) != 0) return -1;
+
+    char host[256], path[sizeof cfg->publish_hook + 1];
+    int port;
+    if (cfg->publish_hook[0] &&
+        parse_http_url(cfg->publish_hook, host, sizeof host, &port, path, sizeof path) != 0) {
+        set_err(err, err_sz, "\"%s\" must be a plain http://host[:port]/path URL", "publish_hook");
+        return -1;
+    }
     return 0;
 }
 

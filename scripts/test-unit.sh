@@ -4,7 +4,8 @@
 # state table, a session's place in the relay (the tracker, against a fake clock and a
 # recorded srt_close), a session's connection to its publisher and to the downstream
 # (scripted transports, fake clock), the two clocks, the deadline-bound send and the log
-# line, the log line for a refused handshake. Needs only gcc.
+# line, the log line for a refused handshake, asking the publish hook (a real TCP server on
+# loopback). Needs only gcc.
 #
 # Built like the release (gcc, -Wall -Wextra, here with -Werror) under
 # AddressSanitizer and UndefinedBehaviorSanitizer.
@@ -24,6 +25,7 @@ declare -A SOURCES=(
     [test_relay_options]="src/relay_options.c src/relay_config.c"
     [test_backoff_json]="src/backoff.c src/json_out.c src/ratelimit.c"
     [test_timed_send]="src/timed_send.c"
+    [test_publish_hook]="src/publish_hook.c src/json_out.c src/timed_send.c src/ratelimit.c"
     [test_runtime]="src/runtime.c"
     [test_telemetry]="src/telemetry.c src/ratelimit.c"
     [test_status_json]="src/status_json.c src/json_out.c src/telemetry.c src/ratelimit.c"
