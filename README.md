@@ -38,6 +38,7 @@ You still need a sender that implements SRT bonding: see [Sending bonded SRT](do
 
 - [Bonded and plain SRT](docs/1-getting-started/1-introduction.md) on one listener; the status API tells them apart.
 - [Streamid passthrough](docs/2-usage/1-configuration.md#streamid-routing): one listener serves many streams, each forwarded under its own streamid.
+- [Publish hook](docs/2-usage/1-configuration.md#publish-hook) (optional): an HTTP endpoint of yours decides, per streamid, who may publish.
 - [Passphrase](docs/2-usage/1-configuration.md#passphrase) for the input and, unless you set `output_passphrase`, the downstream connection.
 - [Per-leg telemetry](docs/4-reference/1-status-api.md): RTT, loss, latency, bandwidth and buffer occupancy for every leg, plus the output connection.
 - [Built to stay up](docs/3-operations/1-reliability.md): bounded retry with backoff to the downstream, takeover of a stale publisher, and a hard cap on log volume.

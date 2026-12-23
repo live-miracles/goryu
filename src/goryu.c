@@ -41,6 +41,7 @@
 #include "handshake_log.h"
 #include "log.h"
 #include "net.h"
+#include "publish_hook.h"
 #include "relay_config.h"
 #include "relay_options.h"
 #include "runtime.h"
@@ -90,7 +91,7 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
         return SRT_INVALID_SOCK;
     }
     /* libsrt refuses a caller with a wrong or missing passphrase inside its handshake,
-     * before srt_accept returns, so the hook is the only place its address is seen. A
+     * before srt_accept returns, so this callback is the only place its address is seen. A
      * failure here only costs those log lines, so the relay starts without them. */
     if (srt_listen_callback(srv, handshake_log_hook, NULL) == SRT_ERROR) {
         set_last_errorf("srt_listen_callback: %s", srt_getlasterror_str());
@@ -108,11 +109,13 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
 
 /* Accepts connections until the process is asked to stop; each one becomes a
  * session thread. */
-static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target) {
+static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
+                        const publish_hook_t *hook) {
     while (relay_running()) {
         SRT_EPOLL_EVENT ev[MAX_EVENTS];
         int n = srt_epoll_uwait(ep, ev, MAX_EVENTS, 1000);
         handshake_log_tick();
+        publish_hook_log_tick();
         if (n <= 0) continue;
 
         for (int i = 0; i < n && relay_running(); ++i) {
@@ -126,7 +129,7 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target) {
                 relay_logf("srt_accept: %s\n", srt_getlasterror_str());
                 continue;
             }
-            session_spawn(conn, target, &peer);
+            session_spawn(conn, target, hook, &peer);
         }
     }
 }
@@ -197,6 +200,23 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    /* Resolved once, like the output: a lookup per connection has no bounded time. */
+    publish_hook_t hook;
+    memset(&hook, 0, sizeof hook);
+    if (opts.hook_host[0]) {
+        hook.enabled = 1;
+        hook.port = opts.hook_port;
+        snprintf(hook.host, sizeof hook.host, "%s", opts.hook_host);
+        snprintf(hook.path, sizeof hook.path, "%s", opts.hook_path);
+        if (resolve_publish_hook_addr(hook.host, hook.port, &hook.addr, &hook.addrlen) < 0) {
+            return 1;
+        }
+        relay_logf("Publish hook on: asking %s:%d about each new publisher\n", hook.host,
+                   hook.port);
+    } else {
+        relay_logf("Publish hook off\n");
+    }
+
     long long started_at_ms = wall_ms();
 
     if (relay_install_signal_handlers() != 0) {
@@ -243,7 +263,7 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    accept_loop(srv, ep, &target);
+    accept_loop(srv, ep, &target, &hook);
 
     shutdown_relay(srv, ep, status_thread_started, status_tid);
     return 0;

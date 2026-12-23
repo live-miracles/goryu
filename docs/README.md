@@ -8,7 +8,7 @@
 
 ## Usage
 
-- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, streamid routing, passphrase
+- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, streamid routing, publish hook, passphrase
 - [Sending bonded SRT](2-usage/2-sending-bonded-srt.md): what a sender must do, what can send one, a test caller you can run today
 - [Downstream servers](2-usage/3-downstream-servers.md): SRS, MediaMTX and Restreamer behind Goryu, with the streamid each expects
 
@@ -43,3 +43,4 @@ Why Goryu is built the way it is; each record names the alternatives that were r
 - [0015 The tracker decides who holds a streamid, and one release ends a session](adr/0015-the-tracker-decides-who-holds-a-streamid.md)
 - [0016 The output owns the downstream connection](adr/0016-the-output-owns-the-downstream-connection.md)
 - [0017 The input owns the publisher connection](adr/0017-the-input-owns-the-publisher-connection.md)
+- [0020 Ask a publish hook before a new publisher claims its stream](adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)

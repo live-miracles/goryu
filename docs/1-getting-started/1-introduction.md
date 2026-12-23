@@ -69,6 +69,7 @@ the SRS it forwards to shares the one passphrase, and Bunryu's installer rewrite
 | Listen backlog | 64 |
 | Time a connected publisher may send nothing before it is closed | 10 s |
 | Time a status API client gets to send its request, and again to take the reply | 2 s each |
+| Time the [publish hook](../2-usage/1-configuration.md#publish-hook) gets to answer about a new publisher, connection included | 2 s |
 | Input listener address family | IPv4 |
 
 Goryu forwards; it does not decode, transcode, or buffer beyond SRT's own

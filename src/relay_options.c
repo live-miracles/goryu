@@ -47,6 +47,11 @@ static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, c
                       0) != 0) {
         return fail(err, err_sz, "Bad config file %s: failed to build SRT URI", path);
     }
+    if (cfg.publish_hook[0] &&
+        parse_http_url(cfg.publish_hook, opts->hook_host, sizeof opts->hook_host, &opts->hook_port,
+                       opts->hook_path, sizeof opts->hook_path) != 0) {
+        return fail(err, err_sz, "Bad config file %s: invalid \"publish_hook\"", path);
+    }
     opts->status_port = cfg.status_port;
     opts->unknown_key_count = cfg.unknown_key_count;
     snprintf(opts->unknown_key, sizeof opts->unknown_key, "%s", cfg.unknown_key);

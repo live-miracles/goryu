@@ -676,6 +676,116 @@ static void test_each_side_gets_its_own_uri_passphrase(void) {
     CHECK(strstr(red, "inputpass") == NULL);
 }
 
+/* ---- publish_hook ---- */
+
+static void test_publish_hook_is_optional_and_can_be_empty(void) {
+    file_config_t cfg;
+    CHECK(parse_out("", "", &cfg, NULL, 0) == 0);
+    CHECK_STR(cfg.publish_hook, "");
+    CHECK(parse_out("", ",\"publish_hook\":\"\"", &cfg, NULL, 0) == 0);
+    CHECK_STR(cfg.publish_hook, "");
+    CHECK(cfg.unknown_key_count == 0);
+    /* it does not disturb the other optional key's default */
+    CHECK(parse_out("abcdefghij12", ",\"publish_hook\":\"http://127.0.0.1:9000/p\"", &cfg, NULL,
+                    0) == 0);
+    CHECK_STR(cfg.publish_hook, "http://127.0.0.1:9000/p");
+    CHECK_STR(cfg.output_passphrase, "abcdefghij12");
+    CHECK(cfg.output_passphrase_explicit == 0);
+}
+
+/* A bad hook stops the relay, and its value may hold a token: only the key is named. */
+static void test_a_bad_publish_hook_names_the_key_and_never_the_value(void) {
+    const char *bad[] = {
+        "\"https://hook.example:9000/sekret\"",
+        "\"srt://hook.example:9000/sekret\"",
+        "\"hook.example:9000/sekret\"",
+        "\"http://hook.example:0/sekret\"",
+        "\"http://hook.example:65536/sekret\"",
+        "\"http://sekret:sekret@hook.example/\"",
+        "\"http:///sekret\"",
+        "\"http://hook.example/sek\\nret\"", /* an escape the scanner refuses */
+        "\"http://hook.example/sekret",      /* never ends */
+        "12345",
+        "true",
+        "null",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        file_config_t cfg;
+        char extra[256], err[256] = "";
+        snprintf(extra, sizeof extra, ",\"publish_hook\":%s", bad[i]);
+        CHECK(parse_out("", extra, &cfg, err, sizeof err) == -1);
+        CHECK(strstr(err, "sekret") == NULL && strstr(err, "hook.example") == NULL);
+        if (i != 8) CHECK(strstr(err, "\"publish_hook\"") != NULL);
+    }
+}
+
+static void test_a_publish_hook_that_is_too_long_is_refused(void) {
+    file_config_t cfg;
+    char json[4096], path[2048], err[256] = "";
+    repeat(path, 'q', 1100);
+    snprintf(json, sizeof json, "{%s,\"publish_hook\":\"http://127.0.0.1/%s\"}", SIX_KEYS, path);
+    CHECK(parse_config_json(json, &cfg, err, sizeof err) == -1);
+    CHECK(strstr(err, "\"publish_hook\"") != NULL);
+    CHECK(strstr(err, "qqq") == NULL);
+}
+
+static void test_parse_http_url(void) {
+    char host[256], path[1024];
+    int port = -1;
+    const struct {
+        const char *url, *host;
+        int port;
+        const char *path;
+    } good[] = {
+        {"http://127.0.0.1:9000/goryu/publish", "127.0.0.1", 9000, "/goryu/publish"},
+        {"http://hook-1.my_net:65535/p?token=a:b@c", "hook-1.my_net", 65535, "/p?token=a:b@c"},
+        {"http://hook/p", "hook", 80, "/p"},
+        {"http://hook", "hook", 80, "/"},
+        {"http://hook:9000", "hook", 9000, "/"},
+        {"http://hook:9000?a=b", "hook", 9000, "/?a=b"},
+    };
+    for (size_t i = 0; i < sizeof good / sizeof good[0]; ++i) {
+        CHECK(parse_http_url(good[i].url, host, sizeof host, &port, path, sizeof path) == 0);
+        CHECK_STR(host, good[i].host);
+        CHECK(port == good[i].port);
+        CHECK_STR(path, good[i].path);
+    }
+    const char *bad[] = {
+        "",
+        "http://",
+        "http://:9000/p",
+        "https://hook/p",
+        "hook:9000/p",
+        "http://user@hook/p",
+        "http://user:pw@hook:9000/p",
+        "http://[::1]:9000/p",
+        "http://hook:/p",
+        "http://hook:0/p",
+        "http://hook:65536/p",
+        "http://hook:99999999999/p",
+        "http://hook:80x/p",
+        "http://hook:-1/p",
+        "http://hook:+80/p",
+        "http://ho ok/p",
+        /* anything that would end the request line early or start a header */
+        "http://hook/p HTTP/1.1",
+        "http://hook/p\r\nX-Evil: 1",
+        "http://hook/p\tq",
+        "http://hook/\xc3\xa9",
+        "http://hook/p#fragment",
+    };
+    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
+        CHECK(parse_http_url(bad[i], host, sizeof host, &port, path, sizeof path) == -1);
+    }
+    /* what does not fit is refused, not cut */
+    char small[5];
+    CHECK(parse_http_url("http://hook/p", small, sizeof small, &port, path, sizeof path) == 0);
+    CHECK(parse_http_url("http://hooks/p", small, sizeof small, &port, path, sizeof path) == -1);
+    CHECK(parse_http_url("http://hook/abc", host, sizeof host, &port, small, sizeof small) == 0);
+    CHECK(parse_http_url("http://hook/abcd", host, sizeof host, &port, small, sizeof small) == -1);
+    CHECK(parse_http_url("http://hook?abc", host, sizeof host, &port, small, sizeof small) == -1);
+}
+
 int main(void) {
     test_valid_config();
     test_pretty_printed_config();
@@ -714,5 +824,9 @@ int main(void) {
     test_output_passphrase_is_validated();
     test_output_passphrase_wrong_types_are_errors();
     test_each_side_gets_its_own_uri_passphrase();
+    test_publish_hook_is_optional_and_can_be_empty();
+    test_a_bad_publish_hook_names_the_key_and_never_the_value();
+    test_a_publish_hook_that_is_too_long_is_refused();
+    test_parse_http_url();
     TEST_SUMMARY("relay_config");
 }

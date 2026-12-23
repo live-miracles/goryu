@@ -1,6 +1,6 @@
 # Clear the downstream retry count only after the output has stayed up for 10 s
 
-A downstream can accept the SRT handshake and then reject the stream, for example a publish hook refusing a stream key. Goryu retries on a 1, 2, 4, 8, 16 s schedule, and the count that drives it is cleared only after the output connection has stayed up for 10 s (`OUTPUT_HEALTHY_MS`).
+A downstream can accept the SRT handshake and then reject the stream, for example the downstream's publish hook refusing a stream key. Goryu retries on a 1, 2, 4, 8, 16 s schedule, and the count that drives it is cleared only after the output connection has stayed up for 10 s (`OUTPUT_HEALTHY_MS`).
 
 ## Considered options
 

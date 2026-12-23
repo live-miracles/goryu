@@ -21,9 +21,10 @@ small modules listed [below](#modules). It has three kinds of thread.
 |---|---|
 | `goryu.c` | Entry point: the listener, the accept loop, shutdown order |
 | `relay_options.c` | The command line (a config file or two URIs) and the status port variable, turned into one options struct. Pure |
-| `session.c` | One session thread: the order a session lives in (open the input, claim the stream, connect the output, the read/send loop, release) |
+| `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, connect the output, the read/send loop, release) |
 | `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid (the connection's, else the downstream URI's), bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
+| `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, under one deadline for connect, send and reply, and logs a refusal. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
 | `tracker.c` | A session's place in the relay: its slot, its sockets (so one thread can close another's and the sampler never reads a closed socket), the streamid it holds, the duplicate-publisher wait and takeover, and the one release every session ends with |
 | `stream_state.c` | The shared, mutex-protected telemetry per stream, at the session's slot (begun and ended by the tracker); the process-level `lastError` |
 | `stats.c` | The libsrt side of telemetry: reads a session's counters into a plain sample and applies no rule |
@@ -32,8 +33,8 @@ small modules listed [below](#modules). It has three kinds of thread.
 | `status_api.c` | The loopback HTTP thread around them |
 | `relay_config.c` | `goryu.json` (a strict scanner for a flat object), URI and query parsing, passphrase rules, URI redaction |
 | `srt_opts.c` | Applies SRT options from a query and reports a refused one |
-| `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it |
-| `ratelimit.c` | A fixed window that lets a few events through and counts the rest (used for the leg join/leave log lines, the status client lines and libsrt's own log cap) |
+| `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it, and the publish hook's request goes through it |
+| `ratelimit.c` | A fixed window that lets a few events through and counts the rest (used for the leg join/leave log lines, the status client lines, the refused publishers and libsrt's own log cap) |
 | `net.c`, `log.c`, `runtime.c`, `backoff.c` | Address handling; timestamped logging and the libsrt log cap; the run flag, signals and the two clocks (monotonic for every decision, wall only for status timestamps); the retry delays and one session's retry state |
 
 A session has one slot, and it indexes both tables: the tracker's (its sockets) and
@@ -57,7 +58,10 @@ same listener and handled by the same session code, without legs.
 
 ## Streamid routing and dedup
 
-The caller's `streamid` is read off the accepted socket and used as the key of a
+The caller's `streamid` is read off the accepted socket. With a
+[publish hook](../2-usage/1-configuration.md#publish-hook) the session thread asks it about
+that streamid first and ends if the answer is not `200`: after accept, so libsrt's
+receiving thread never waits for it, and before the claim. The streamid is then used as the key of a
 shared per-stream state slot. It is also copied onto the outgoing connection,
 so one listener multiplexes many streams to distinct downstream streamids. A
 second publisher on an already-active streamid is either rejected or takes over
@@ -116,6 +120,7 @@ rejects in the handshake is logged by `handshake_log.c`: a listen callback
 records the caller's address and streamid, and the libsrt log handler turns
 libsrt's rejection error into one line, with a 10 lines per second window of
 its own ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)). The
+publish hook's host and port are logged, never its path or query. The
 passphrase is never logged: the startup line shows the output URI with
 `passphrase=<redacted>`, and a bad config reports the offending key and the
 passphrase's length, not its value.

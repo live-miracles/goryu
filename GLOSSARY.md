@@ -19,7 +19,7 @@ One publication, identified by its streamid. At most one stream per streamid is 
 _Avoid_: channel, feed
 
 **Session**:
-One accepted publisher connection in Goryu, from accept until it ends. A session with a streamid holds that stream; a session with an empty streamid still forwards but has no stream, and a rejected duplicate never gets one.
+One accepted publisher connection in Goryu, from accept until it ends. A session with a streamid holds that stream; a session with an empty streamid still forwards but has no stream, and a refused publisher or a rejected duplicate never gets one.
 _Avoid_: connection, client, worker
 
 **Slot**:
@@ -75,6 +75,13 @@ _Avoid_: hijack, failover
 
 **Rejected handshake**:
 A caller libsrt turned away during the handshake, before Goryu is handed a connection (a wrong or missing passphrase), so it never becomes a session. Goryu writes one log line for it with the caller's address; see [ADR 0018](docs/adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md). Not a rejected duplicate publisher, which completes the handshake and is closed afterwards.
+
+**Publish hook**:
+The operator's HTTP endpoint that Goryu asks whether a publisher may use a streamid, before the publisher claims it. Many downstream servers have one of their own (such as SRS's `on_publish`); that one is always "the downstream's publish hook".
+_Avoid_: auth hook, webhook, callback
+
+**Refused publisher**:
+A publisher the publish hook did not allow, or could not be asked about. Its session ends without a stream. Not a rejected duplicate publisher, which loses to an active stream, nor a rejected handshake, which never becomes a session.
 
 **Status API**:
 The loopback-only JSON endpoint that reports every active stream, its legs and its output.

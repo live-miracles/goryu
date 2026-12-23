@@ -23,6 +23,10 @@ typedef struct file_config {
      * downstream is not encrypted. */
     char output_passphrase[256];
     int output_passphrase_explicit;
+    /* The optional key "publish_hook": an http:// URL that parse_http_url accepts, or ""
+     * (also without the key) for no hook. Its path and query may hold a token, so it is
+     * never logged. */
+    char publish_hook[1024];
     /* Keys in the file that Goryu does not know. They are ignored, but a typo in
      * an optional key (an "output_passphrase" that is not spelled so) changes what
      * the relay does, so the count and the first name (never a value) are kept for
@@ -36,6 +40,14 @@ int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_
 int get_param(const char *query, const char *key, char *val, size_t val_sz);
 int build_srt_uri(char *out, size_t out_sz, const char *host, int port, const char *passphrase,
                   int include_groupconnect);
+
+/* Splits http://host[:port][/path][?query]. The port defaults to 80 and `path` gets the
+ * request target, query included ("/" when there is none). Returns -1 for anything else:
+ * another scheme, userinfo, an IPv6 literal (the relay resolves IPv4 only), a fragment, a
+ * space or a byte that is not printable ASCII (it goes into a request line as it is), or a
+ * part that does not fit. */
+int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
+                   size_t path_sz);
 
 /* Copies uri to out with the value of any "passphrase" parameter replaced by
  * "<redacted>", so a URI can be logged. Truncates to out_sz like snprintf. */
@@ -53,7 +65,7 @@ void scrub_uri_passphrase(char *uri);
 int check_passphrase(const char *key, const char *passphrase, char *err, size_t err_sz);
 
 /* Parses the flat JSON object that goryu.json holds: six required keys and the
- * optional output_passphrase. Returns 0, or
+ * optional output_passphrase and publish_hook. Returns 0, or
  * -1 with a one-line reason in err (when err is not NULL). The reason names the
  * offending key, never a value, so it is safe to log. */
 int parse_config_json(const char *json, file_config_t *cfg, char *err, size_t err_sz);

@@ -39,10 +39,12 @@ name from before the rename to Goryu.
 | `status_port` | TCP port of the [status API](../4-reference/1-status-api.md), bound to `127.0.0.1` only |
 | `passphrase` | SRT passphrase for the input, and for the output unless `output_passphrase` is set; 10 to 79 characters; `""` disables encryption |
 | `output_passphrase` | Optional. The passphrase for the downstream connection only: `""` for a downstream without encryption, or a different passphrase. Left out, the output uses `passphrase` |
+| `publish_hook` | Optional. An `http://` URL that Goryu asks about every new publisher; see [Publish hook](#publish-hook). `""` or left out: no check |
 
-The first six fields are required (`output_passphrase` is optional), the three ports
-must be whole numbers from 1 to 65535 and each passphrase must be empty or 10 to 79
-characters. Anything else makes
+The first six fields are required, the three ports
+must be whole numbers from 1 to 65535, each passphrase must be empty or 10 to 79
+characters and `publish_hook` must be empty or an `http://` URL whose host resolves.
+Anything else makes
 Goryu exit at startup with `Bad config file <path>: <reason>` and a non-zero
 status, where the reason names the key or the byte where the file stopped making
 sense (never a value). The file is a flat JSON object read by a small scanner
@@ -65,14 +67,65 @@ status API.
 
 ## Streamid routing
 
-Goryu does not interpret the `streamid`. It accepts any streamid an encoder
-sends, keys that stream's state on it, and copies it verbatim onto the
-downstream connection. One listener can therefore serve many logical streams,
-each landing on whatever the downstream does with that streamid (for example, a
-publish authorization hook that checks it as a stream key).
+Goryu does not interpret the `streamid`. It keys that stream's state on it and copies
+it verbatim onto the downstream connection. One listener can therefore serve many
+logical streams, each landing on whatever the downstream does with that streamid (for
+example, the downstream's publish hook checking it as a stream key).
+
+Without a [publish hook](#publish-hook) Goryu accepts any streamid from a caller that
+passes the passphrase. If the downstream then refuses it, the encoder still looks
+connected while Goryu retries the output.
 
 Only one publisher per streamid is active at a time; see
 [duplicate publishers](../3-operations/1-reliability.md#duplicate-publishers).
+
+## Publish hook
+
+To refuse a publisher by its streamid, with keys that can change while Goryu runs, give
+Goryu an HTTP endpoint of yours to ask:
+
+```json
+"publish_hook": "http://127.0.0.1:9000/goryu/publish"
+```
+
+Before a new publisher gets its stream, Goryu sends one request and waits for the answer:
+
+```http
+POST /goryu/publish HTTP/1.1
+Content-Type: application/json
+
+{"streamid":"camera1/main","ip":"10.0.1.20"}
+```
+
+- `streamid` is what the publisher sent, in whatever form your encoders use
+  (`#!::r=...`, `publish:...`, `app/stream`, a bare key). Goryu does not parse it, and
+  passes on bytes that are not UTF-8 unchanged. It is `""` when the publisher set none.
+- `ip` is the publisher's address; for a bonded publisher, that of the leg that
+  connected first.
+
+| Reply | New publisher |
+|---|---|
+| `200` | allowed |
+| any other status, a reply that is not HTTP, no connection, or no reply within 2 s | refused: disconnected, with a [log line](../3-operations/1-reliability.md#publish-hook) |
+
+- **Only the status counts.** The body is ignored, so a hook in the style of SRS that
+  replies `200` with `{"code": 403}` **allows** the publisher. Reply `403` to refuse.
+- Each publisher is asked about once, when it connects. A later change of mind does not
+  end a stream that is running.
+- The hook must be running for anyone to start publishing. See
+  [Reliability](../3-operations/1-reliability.md#publish-hook) for what happens when it is not.
+- The URL is `http://host[:port][/path][?query]`; the port defaults to 80. There is no
+  TLS, no redirect is followed, and `user:password@` is refused. The host may be a name or
+  an IPv4 address and is looked up once, at startup, so restart Goryu if its address
+  changes. A path or query may carry a token: Goryu logs only the host and port.
+- Streamids travel to the hook unencrypted, so keep it on the same host or a private
+  network.
+- The two-URI command line has no publish hook.
+
+A streamid is not a second password: SRT sends it unencrypted in the handshake. The hook
+limits what a caller who has the [passphrase](#passphrase) can publish.
+[ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)
+has the reasons.
 
 ## Passphrase
 
