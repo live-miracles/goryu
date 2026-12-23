@@ -2,8 +2,8 @@
 
 ## Project overview
 
-Goryu is a small SRT bonding relay for Linux: one C binary (about 2,800 lines on
-top of libsrt 1.5.6) with a JSON config of six fields (plus an optional destination passphrase) and a loopback JSON status
+Goryu is a small SRT bonding relay for Linux: one C binary on
+top of libsrt 1.5.6, with a JSON config of six fields (plus an optional destination passphrase) and a loopback JSON status
 API. It accepts a bonded SRT socket group, or an ordinary single-link SRT
 caller, on one listener, merges the legs into one deduplicated MPEG-TS stream and
 forwards it to a downstream SRT server under the same `streamid`.
@@ -134,7 +134,8 @@ Navigation only; correct an entry when a change makes it stale.
 - `scripts/` - `build-local.sh` (Docker build into `objs/`), `build-release.sh`
   (archive + checksums into `build/`), `goryu.Dockerfile` (pinned base image and
   libsrt commit), `run.sh`, `smoke-test.sh`, `test-unit.sh`, `test-e2e.sh`,
-  `test-docker.sh`, `format.sh`. `tests/unit/` holds the unit tests and `tests/e2e/` the bonded test caller.
+  `test-docker.sh`, `format.sh`. The exact libsrt source is in the build image:
+  `docker run --rm goryu-dev:<SRT_TAG> ls /src/srt/srtcore` (read it there, not from GitHub). `tests/unit/` holds the unit tests and `tests/e2e/` the bonded test caller.
 - `docker/` - `Dockerfile` (runtime image that installs a published release; not the
   build image above), `compose.yaml` (MediaMTX + Goryu, and a bonded test sender under
   the `demo` profile), `goryu.json` (its example config), `README.dockerhub.md` (the Docker
