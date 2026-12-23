@@ -1,10 +1,13 @@
 #include "runtime.h"
 
 #include <signal.h>
+#include <stdatomic.h>
 #include <string.h>
 #include <time.h>
 
-static volatile sig_atomic_t g_running = 1;
+/* Written by a signal handler and by main, read by every thread: a lock-free atomic is safe for
+ * both, where volatile sig_atomic_t is a data race between threads. */
+static atomic_int g_running = 1;
 
 static long long clock_ms(clockid_t clock) {
     struct timespec ts;
