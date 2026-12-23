@@ -16,11 +16,15 @@ int send_all_within(int fd, const char *buf, size_t len, int timeout_ms) {
 
     while (len > 0) {
         long long left = deadline - monotonic_ms();
-        if (left <= 0) return -1;
+        if (left <= 0) {
+            errno = ETIMEDOUT;
+            return -1;
+        }
 
         struct pollfd pfd = {.fd = fd, .events = POLLOUT};
         int ready = poll(&pfd, 1, (int)left);
         if (ready < 0 && errno == EINTR) continue;
+        if (ready == 0) errno = ETIMEDOUT;
         if (ready <= 0) return -1;
 
         /* Never blocks: poll() and the deadline decide how long to wait. */

@@ -16,6 +16,11 @@ typedef struct relay_options {
     char out_query[1024];        /* SRT socket options of the downstream connection */
     char out_uri_redacted[2048]; /* the downstream as it may be logged: no passphrase */
     int status_port;
+    /* The publish hook, from the config file only; hook_host is "" without one. hook_path
+     * may hold a token: it is never logged. */
+    char hook_host[256];
+    int hook_port;
+    char hook_path[1025]; /* the URL's path and query, plus the "/" a bare host gets */
     /* Things the relay does about, but does not refuse over. */
     int unknown_key_count;       /* keys in the config file that Goryu does not know */
     char unknown_key[64];        /* the first of them */

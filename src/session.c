@@ -11,6 +11,7 @@
 #include "log.h"
 #include "net.h"
 #include "output.h"
+#include "publish_hook.h"
 #include "relay_common.h"
 #include "relay_config.h"
 #include "runtime.h"
@@ -24,6 +25,7 @@
 typedef struct session_args {
     SRTSOCKET conn;
     const output_target_t *target;
+    const publish_hook_t *hook;
     int slot;
     char peer_ip[INET6_ADDRSTRLEN];
     int peer_port;
@@ -42,6 +44,26 @@ typedef struct session {
     output_t output; /* the connection to the downstream */
 } session_t;
 
+/* The publish hook as an output's permission; ctx is the publish_hook_t. */
+static int hook_may_reconnect(const void *ctx, const char *streamid, const char *ip, int port) {
+    return publish_hook_allows_reconnect(ctx, streamid, ip, port);
+}
+
+/* Whether an admitted publisher's session has to end anyway, logged. The hook can take 2 s:
+ * after shutdown began the session would still make its first downstream connect (up to
+ * 3 s), and a publisher that left meanwhile would still claim its streamid, possibly taking
+ * over a stale stream, and connect downstream. */
+static int gone_while_asking(const session_t *s) {
+    const char *reason = !relay_running()              ? "shutdown"
+                         : !input_connected(&s->input) ? "input_disconnected"
+                                                       : NULL;
+    if (!reason) return 0;
+    relay_logf("Publisher dropped after the publish hook answered peer=%s:%d reason=%s "
+               "streamid=%s\n",
+               s->peer_ip, s->peer_port, reason, streamid_or_empty(s->input.streamid));
+    return 1;
+}
+
 /* ---- the session ---- */
 
 static void *session_main(void *arg) {
@@ -50,6 +72,7 @@ static void *session_main(void *arg) {
     session_t s;
     memset(&s, 0, sizeof s);
     s.target = args->target;
+    const publish_hook_t *hook = args->hook;
     s.slot = args->slot;
     snprintf(s.peer_ip, sizeof s.peer_ip, "%s", args->peer_ip[0] ? args->peer_ip : "?");
     s.peer_port = args->peer_port;
@@ -67,19 +90,31 @@ static void *session_main(void *arg) {
     input_open(&s.input, &srt_input_transport, conn, s.slot, s.peer_ip, s.peer_port,
                default_streamid);
 
+    /* Before the claim, so a refused publisher neither waits as a duplicate nor takes over
+     * a stale stream. */
+    if (!publish_hook_admits(hook, s.input.streamid, s.peer_ip, s.peer_port) ||
+        (hook->enabled && gone_while_asking(&s))) {
+        tracker_release(s.slot, conn);
+        return NULL;
+    }
+
     if (tracker_acquire_stream(s.slot, s.input.streamid) != 0) {
         tracker_release(s.slot, conn);
         return NULL;
     }
 
     set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);
-    output_init(&s.output, &srt_output_transport, s.target, s.slot, s.input.streamid, s.peer_ip,
-                s.peer_port);
+    const output_permission_t permission = {.may_reconnect = hook_may_reconnect, .ctx = hook};
+    output_init(&s.output, &srt_output_transport, s.target, hook->enabled ? &permission : NULL,
+                s.slot, s.input.streamid, s.peer_ip, s.peer_port);
     output_service(&s.output);
 
     char buf[CHUNK];
     while (relay_running() && input_connected(&s.input)) {
-        output_service(&s.output);
+        if (output_service(&s.output) == OUTPUT_REFUSED) {
+            close_reason = "hook_refused";
+            break;
+        }
 
         int len = 0;
         input_result_t got = input_recv(&s.input, buf, CHUNK, &len);
@@ -115,7 +150,7 @@ static void *session_main(void *arg) {
     return NULL;
 }
 
-void session_spawn(SRTSOCKET conn, const output_target_t *target,
+void session_spawn(SRTSOCKET conn, const output_target_t *target, const publish_hook_t *hook,
                    const struct sockaddr_storage *peer) {
     session_args_t *args = calloc(1, sizeof *args);
     if (!args) {
@@ -126,6 +161,7 @@ void session_spawn(SRTSOCKET conn, const output_target_t *target,
     }
     args->conn = conn;
     args->target = target;
+    args->hook = hook;
     format_leg_addr(peer, args->peer_ip, sizeof args->peer_ip, &args->peer_port);
     args->slot = tracker_register(conn);
     if (args->slot < 0) {

@@ -8,7 +8,7 @@
 
 ## Usage
 
-- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, streamid routing, passphrase
+- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, streamid routing, publish hook, passphrase
 - [Sending bonded SRT](2-usage/2-sending-bonded-srt.md): what a sender must do, what can send one, a test caller you can run today
 - [Downstream servers](2-usage/3-downstream-servers.md): SRS, MediaMTX and Restreamer behind Goryu, with the streamid each expects
 
@@ -45,3 +45,4 @@ Why Goryu is built the way it is; each record names the alternatives that were r
 - [0017 The input owns the publisher connection](adr/0017-the-input-owns-the-publisher-connection.md)
 - [0018 Log libsrt's rejected handshakes with their peer](adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)
 - [0019 Sample sockets under per-slot gates](adr/0019-sample-sockets-under-per-slot-gates.md)
+- [0020 Ask a publish hook before a new publisher claims its stream](adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)

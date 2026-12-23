@@ -7,8 +7,8 @@
 int retry_delay_ms(int failures);
 
 /* How long the downstream connection must stay up before the failure count is
- * cleared. A downstream that accepts the handshake and then rejects the stream (a
- * publish hook refusing the key) drops the connection within tens of milliseconds,
+ * cleared. A downstream that accepts the handshake and then rejects the stream (its
+ * own publish hook refusing the key) drops the connection within tens of milliseconds,
  * after libsrt has already accepted a few packets into its send buffer, so neither
  * a successful connect nor a successful send shows the downstream is healthy.
  * Clearing the count on either made every such cycle retry after 1 s, forever.

@@ -15,15 +15,18 @@
 #define OUTPUT_ERROR_MAX 2048
 
 void output_init(output_t *o, const output_transport_t *transport, const output_target_t *target,
-                 int slot, const char *streamid, const char *peer_ip, int peer_port) {
+                 const output_permission_t *permission, int slot, const char *streamid,
+                 const char *peer_ip, int peer_port) {
     memset(o, 0, sizeof *o);
     o->transport = transport;
     o->target = target;
+    o->permission = permission;
     o->slot = slot;
     snprintf(o->streamid, sizeof o->streamid, "%s", streamid);
     snprintf(o->peer_ip, sizeof o->peer_ip, "%s", peer_ip);
     o->peer_port = peer_port;
     o->sock = SRT_INVALID_SOCK;
+    o->permitted = 1; /* the first connect: asked about before the claim */
     retry_init(&o->retry);
 }
 
@@ -98,10 +101,19 @@ static void connect_with_retry(output_t *o) {
     }
 }
 
-void output_service(output_t *o) {
-    if (o->closed) return;
-    if (o->sock == SRT_INVALID_SOCK && retry_due(&o->retry, now_ms())) connect_with_retry(o);
+output_service_result_t output_service(output_t *o) {
+    if (o->closed) return OUTPUT_SERVED;
+    if (o->sock == SRT_INVALID_SOCK && retry_due(&o->retry, now_ms())) {
+        const output_permission_t *p = o->permission;
+        if (p && !o->permitted) {
+            o->permitted = p->may_reconnect(p->ctx, o->streamid, o->peer_ip, o->peer_port);
+            return o->permitted ? OUTPUT_SERVED : OUTPUT_REFUSED;
+        }
+        o->permitted = 0;
+        connect_with_retry(o);
+    }
     if (retry_check_healthy(&o->retry, now_ms())) set_stream_retry_failures(o->slot, 0);
+    return OUTPUT_SERVED;
 }
 
 /* A send failure almost always means the transport-level connect succeeded (SRS

@@ -212,6 +212,32 @@ static void test_the_wrong_number_of_arguments(void) {
     CHECK(parse(4, many, NULL, &o, err) == -1);
 }
 
+static void test_the_publish_hook_comes_from_the_config_file_only(void) {
+    relay_options_t o;
+    char err[512];
+    const char *path = write_config(
+        "\"passphrase\":\"\"", ",\"publish_hook\":\"http://10.0.1.9:9000/publish?token=sekret\"");
+    CHECK(parse_file(path, NULL, &o, err) == 0);
+    CHECK_STR(o.hook_host, "10.0.1.9");
+    CHECK(o.hook_port == 9000);
+    CHECK_STR(o.hook_path, "/publish?token=sekret");
+    remove(path);
+
+    path = write_config("\"passphrase\":\"\"", ",\"publish_hook\":\"\"");
+    CHECK(parse_file(path, NULL, &o, err) == 0);
+    CHECK_STR(o.hook_host, "");
+    remove(path);
+    CHECK(parse_uris("srt://0.0.0.0:10081?publish_hook=http://10.0.1.9/", "srt://127.0.0.1:10080",
+                     NULL, &o, err) == 0);
+    CHECK_STR(o.hook_host, "");
+
+    path = write_config("\"passphrase\":\"\"",
+                        ",\"publish_hook\":\"https://10.0.1.9/publish?token=sekret\"");
+    CHECK(parse_file(path, NULL, &o, err) == -1);
+    CHECK(strstr(err, "\"publish_hook\"") && !strstr(err, "sekret"));
+    remove(path);
+}
+
 int main(void) {
     test_a_config_file_gives_the_listener_and_the_downstream();
     test_the_passphrases_reach_their_own_side_only();
@@ -222,5 +248,6 @@ int main(void) {
     test_a_refused_uri_never_echoes_its_passphrase();
     test_the_status_port_override();
     test_the_wrong_number_of_arguments();
+    test_the_publish_hook_comes_from_the_config_file_only();
     TEST_SUMMARY("relay_options");
 }

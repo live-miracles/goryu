@@ -111,6 +111,24 @@ static const output_transport_t g_fake = {
     .send = fake_send,
 };
 
+/* ---- the scripted permission ---- */
+
+static int g_permit_answer, g_permit_asks;
+static char g_permit_about[128];
+
+static int fake_may_reconnect(const void *ctx, const char *streamid, const char *ip, int port) {
+    CHECK(ctx == &g_permit_asks);
+    ++g_permit_asks;
+    snprintf(g_permit_about, sizeof g_permit_about, "%s %s:%d", streamid, ip, port);
+    g_now += 1000; /* as slow as the publish hook may be */
+    return g_permit_answer;
+}
+
+static const output_permission_t g_permission = {
+    .may_reconnect = fake_may_reconnect,
+    .ctx = &g_permit_asks,
+};
+
 /* ---- the harness ---- */
 
 static relay_stream_state_t *g_snap;
@@ -123,8 +141,9 @@ static const relay_stream_state_t *snapshot(int slot) {
 static output_target_t g_target;
 static output_t g_out;
 
-/* A registered session that holds `streamid` (none when empty), and its output. */
-static void start(const char *streamid) {
+/* A registered session that holds `streamid` (none when empty), and its output, which
+ * asks `permission` before it reconnects. */
+static void start_with(const char *streamid, const output_permission_t *permission) {
     tracker_init();
     for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
         stream_state_end(i);
@@ -136,6 +155,8 @@ static void start(const char *streamid) {
     g_next_sock = 100;
     g_on_connect = NULL;
     g_tracked_during_connect = 0;
+    g_permit_answer = 1;
+    g_permit_asks = 0;
 
     memset(&g_target, 0, sizeof g_target);
     struct sockaddr_in *sin = (struct sockaddr_in *)&g_target.out_addr;
@@ -147,7 +168,11 @@ static void start(const char *streamid) {
     g_slot = tracker_register(10);
     CHECK(g_slot >= 0);
     CHECK(tracker_acquire_stream(g_slot, streamid) == 0);
-    output_init(&g_out, &g_fake, &g_target, g_slot, streamid, "10.0.1.20", 40000);
+    output_init(&g_out, &g_fake, &g_target, permission, g_slot, streamid, "10.0.1.20", 40000);
+}
+
+static void start(const char *streamid) {
+    start_with(streamid, NULL);
 }
 
 static void finish(void) {
@@ -305,6 +330,52 @@ static void test_the_failure_count_clears_after_the_healthy_period(void) {
     finish();
 }
 
+/* ---- asking before a reconnect (ADR 0020) ---- */
+
+/* The first connect was covered when the publisher was let in. After that, one question
+ * per attempt, when the backoff says it is due and not before. */
+static void test_each_reconnect_is_asked_about_once_and_the_first_connect_is_not(void) {
+    start_with("camera1/main", &g_permission);
+    g_connect_fails = 1;
+    CHECK(output_service(&g_out) == OUTPUT_SERVED);
+    CHECK(g_connects == 1 && g_permit_asks == 0);
+    const int delays[] = {1000, 2000, 4000, 8000, 16000, 16000};
+    for (int i = 0; i < 6; ++i) {
+        g_now += delays[i] - 1;
+        CHECK(output_service(&g_out) == OUTPUT_SERVED);
+        CHECK(g_permit_asks == i); /* not due yet */
+        g_now += 1;
+        /* Asks on one call and connects on the next: the session receives in between. */
+        CHECK(output_service(&g_out) == OUTPUT_SERVED);
+        CHECK(g_permit_asks == i + 1 && g_connects == i + 1);
+        CHECK(output_service(&g_out) == OUTPUT_SERVED);
+        CHECK(g_permit_asks == i + 1 && g_connects == i + 2);
+    }
+    CHECK_STR(g_permit_about, "camera1/main 10.0.1.20:40000");
+    finish();
+}
+
+/* The downstream dropped a stream whose key was revoked while it was up. */
+static void test_a_refused_reconnect_is_reported_and_not_made(void) {
+    start_with("camera1/main", &g_permission);
+    g_permit_answer = 0;
+    output_service(&g_out);
+    for (int i = 0; i < 100; ++i) {
+        g_now += 1000;
+        CHECK(output_service(&g_out) == OUTPUT_SERVED);
+        CHECK(output_send(&g_out, "x", 1) == OUTPUT_SENT);
+    }
+    CHECK(g_permit_asks == 0); /* connected: nobody is asked */
+
+    g_send_fails = 1;
+    CHECK(output_send(&g_out, "x", 1) == OUTPUT_FAILED);
+    CHECK(output_service(&g_out) == OUTPUT_SERVED && g_permit_asks == 0); /* backing off */
+    g_now += 1000;
+    CHECK(output_service(&g_out) == OUTPUT_REFUSED);
+    CHECK(g_permit_asks == 1 && g_connects == 1);
+    finish();
+}
+
 /* ---- closed from another thread ---- */
 
 static void shutdown_during_connect(SRTSOCKET sock) {
@@ -367,6 +438,8 @@ int main(void) {
     test_a_failed_send_closes_and_backs_off();
     test_a_reconnect_does_not_clear_the_failure_count();
     test_the_failure_count_clears_after_the_healthy_period();
+    test_each_reconnect_is_asked_about_once_and_the_first_connect_is_not();
+    test_a_refused_reconnect_is_reported_and_not_made();
     test_an_output_closed_during_connect_is_a_failure_and_closed_once();
     test_closing_the_output_is_idempotent_and_closes_once();
     test_a_session_without_a_stream_still_forwards();

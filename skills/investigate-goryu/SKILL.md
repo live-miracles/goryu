@@ -30,7 +30,7 @@ A relay may be carrying a live stream. Look, don't touch.
 |---|---|
 | Status API | `http://127.0.0.1:<status_port>/status` (8081 by default) |
 | Process logs | stdout/stderr, so journald under the unit that runs it (`goryu.service` in the install docs and in Bunryu) |
-| Config | the path given on the command line (six keys and an optional `output_passphrase`); holds the passphrase(s) |
+| Config | the path given on the command line (six keys and the optional `output_passphrase` and `publish_hook`); holds the passphrase(s), and the hook's URL may hold a token |
 | Version | `LD_LIBRARY_PATH=<dir>/lib <dir>/bin/goryu --version`; compare with the latest tag |
 
 ## Recipes
@@ -67,7 +67,8 @@ and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
 
 | Symptom | Look at |
 |---|---|
-| Encoder connected, nothing downstream | `outputConnected` false, `retryFailures`, stream `lastError` (it carries libsrt's reject reason); the downstream's own logs/hook |
+| Encoder connected, nothing downstream | `outputConnected` false, `retryFailures`, stream `lastError` (it carries libsrt's reject reason); the downstream's own logs and publish hook |
+| Encoder disconnected right after `Accepted ...` | `Publisher refused ... reason=hook_refused status=N` (the publish hook said no) or `reason=hook_failed error=...` (the hook is down or slow, and every new publisher is refused) |
 | Reconnect loop every few seconds | `Connection closed ... reason=` and `duration_ms`; a downstream that accepts then rejects shows up as backoff, not a tight loop |
 | New encoder can't take over a stream | `Duplicate publisher rejected`: the old session was still sending within the last 5 s |
 | One leg missing | `input.legs` shorter than before; the leg's link is down or libsrt dropped it within a second |
