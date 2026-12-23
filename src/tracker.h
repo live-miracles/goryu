@@ -53,10 +53,9 @@ void tracker_close_all(void);
 void tracker_wait_all(void);
 
 /* For the stats sampler: calls `read_fn(input_tracked, output_tracked, ctx)` with the
- * tracker's lock held, where each flag says whether that socket is still the slot's
- * tracked one (SRT_INVALID_SOCK never is). While `read_fn` runs no thread can take or close
- * a socket, so libsrt may be queried for exactly the sockets that were flagged. `read_fn`
- * must be quick and must not call the tracker. */
+ * slot's sampling gate held, after checking the sockets under the table lock. While
+ * `read_fn` runs no thread can take or close those sockets; other slots and registration
+ * can proceed. SRT_INVALID_SOCK is never tracked. `read_fn` must not call the tracker. */
 typedef void (*tracker_read_fn)(int input_tracked, int output_tracked, void *ctx);
 void tracker_read_sockets(int slot, SRTSOCKET input, SRTSOCKET output, tracker_read_fn read_fn,
                           void *ctx);
