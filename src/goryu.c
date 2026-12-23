@@ -24,7 +24,8 @@
  *   }
  *
  * This file is the entry point: argument and config handling, the listener and
- * the accept loop. The rest lives in the modules listed in AGENTS.md.
+ * the accept loop. The rest lives in the modules listed in
+ * docs/4-reference/2-architecture.md.
  */
 
 #include <arpa/inet.h>

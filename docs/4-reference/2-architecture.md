@@ -32,6 +32,7 @@ small modules listed [below](#modules). It has three kinds of thread.
 | `status_json.c`, `json_out.c` | The status JSON written from a snapshot it is handed (pure), and the JSON writers |
 | `status_api.c` | The loopback HTTP thread around them |
 | `relay_config.c` | `goryu.json` (a strict scanner for a flat object), URI and query parsing, passphrase rules, URI redaction |
+| `handshake_log.c` | The log line for a caller libsrt rejects in the handshake: a listen callback records the address and streamid, the libsrt log handler matches the error ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)) |
 | `srt_opts.c` | Applies SRT options from a query and reports a refused one |
 | `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it, and the publish hook's request goes through it |
 | `ratelimit.c` | A fixed window that lets a few events through and counts the rest (used for the leg join/leave log lines, the status client lines, the refused publishers and libsrt's own log cap) |
