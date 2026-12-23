@@ -1299,7 +1299,9 @@ serve_basics() { # serve_basics <plain|bonded>
     check "and are closed 10 s later" wait_for 13 log_count_is 8 \
         "Reader closed peer=127.0.0.1:[0-9]* reason=no_publisher .*packets_dropped=0 streamid=demo/key\$" "$WORK/g.log"
     check "and leave the status" status_has '.waitingReaders | all(.streamId != "demo/key")'
-    check "not sooner" log_gap_between 10000 12000 "Connection closed .*streamid=demo/key" \
+    # The wait begins just before the session writes its close line, so the gap between the
+    # two lines can be some milliseconds under 10 s.
+    check "not sooner" log_gap_between 9900 12000 "Connection closed .*streamid=demo/key" \
         "Reader closed .*streamid=demo/key" "$WORK/g.log"
     check "the relay is still running" kill -0 "$GPID"
 }
@@ -1416,6 +1418,29 @@ serve_takeover() { # serve_takeover <plain|bonded>
 }
 scenario_serve_takeover() { ports 52; serve_takeover plain; }
 scenario_bonded_serve_takeover() { ports 53; serve_takeover bonded; }
+
+# An encoder that stops for a moment. libsrt 1.5.6 can miss that a group's last packets are
+# due, and nothing wakes it while no new ones come (INPUT_RECV_TIMEOUT_MS in src/input.h). It
+# misses about one pause in thirty, hence many streams and many pauses.
+serve_pauses() { # serve_pauses <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    local i pubs=()
+    for i in {1..16}; do start_readers "r$i" "demo/$i"; done
+    for i in {1..16}; do
+        start_numbered "$1" "demo/$i" 1500 --burst 100 --pause 1.3
+        pubs+=("$PUB_PID")
+    done
+    check "the publishers finish" wait_for 50 bash -c "! kill -0 ${pubs[*]} 2>/dev/null"
+    sleep 0.5
+    jq -s add "$WORK"/r{1..16}.json >"$WORK/all.json"
+    check "every reader got every message, up to the last" \
+        readers_are all "$WHOLE and .messages == 1500 and .last == 1499"
+    # The two latencies are about 0.4 s; a missed wakeup used to add a second.
+    check "and none was held up" readers_are all '.max_delay_ms < 1000'
+}
+scenario_serve_pauses() { ports 63; serve_pauses plain; }
+scenario_bonded_serve_pauses() { ports 64; serve_pauses bonded; }
 
 # Three ways to stop reading. A process that is stopped answers nothing, and libsrt drops its
 # connection after 5 s. One that runs but does not read keeps its connection: its own buffer
@@ -1626,8 +1651,8 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
-    serve serve_ffmpeg serve_waiting serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_duplicate serve_hook serve_shutdown serve_churn
-    bonded_serve bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown)
+    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_duplicate serve_hook serve_shutdown serve_churn
+    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown)
 SELECTED=("${@:-${ALL[@]}}")
 for name in "${SELECTED[@]}"; do
     declare -F "scenario_$name" >/dev/null || { echo "ERROR: no scenario named $name" >&2; exit 2; }

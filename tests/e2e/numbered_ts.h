@@ -3,12 +3,14 @@
 
 /* The stream the serve-mode tests send: MPEG-TS packets whose payload says which publisher
  * run and which message they belong to, so a reader can tell a lost, repeated, reordered,
- * merged or cut message from a good one. bonded_caller.c writes it (--sequence) and
+ * merged or cut message from a good one, and when the message was sent, so it can tell one
+ * that was held up. bonded_caller.c writes it (--sequence) and
  * reader_client.c checks it. Message n holds n % 7 + 1 packets, so a changed message
  * boundary shows in the length. */
 
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
 
 #define TS_PACKET 188
 #define TS_MAX_MESSAGE (7 * TS_PACKET)
@@ -18,9 +20,16 @@ static inline int numbered_ts_size(uint64_t number) {
     return (int)(number % 7 + 1) * TS_PACKET;
 }
 
+/* The clock of the send times: both ends run on one machine. */
+static inline double numbered_ts_now(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
+}
+
 /* `cc` is the TS continuity counter, kept by the caller. */
 static inline int numbered_ts_write(unsigned char *buf, uint64_t publisher, uint64_t number,
-                                    unsigned *cc) {
+                                    double sent_at, unsigned *cc) {
     int len = numbered_ts_size(number);
     for (int at = 0; at < len; at += TS_PACKET) {
         unsigned char *p = buf + at;
@@ -32,20 +41,24 @@ static inline int numbered_ts_write(unsigned char *buf, uint64_t publisher, uint
         memcpy(p + 4, &publisher, 8);
         memcpy(p + 12, &number, 8);
         p[20] = (unsigned char)(at / TS_PACKET);
+        memcpy(p + 21, &sent_at, 8);
     }
     return len;
 }
 
 /* 0, or -1 when this is not one whole message as it was written. */
 static inline int numbered_ts_read(const unsigned char *buf, int len, uint64_t *publisher,
-                                   uint64_t *number) {
+                                   uint64_t *number, double *sent_at) {
     if (len < TS_PACKET) return -1;
     memcpy(publisher, buf + 4, 8);
     memcpy(number, buf + 12, 8);
+    memcpy(sent_at, buf + 21, 8);
     if (len != numbered_ts_size(*number)) return -1;
     for (int at = 0; at < len; at += TS_PACKET) {
         const unsigned char *p = buf + at;
-        if (p[0] != 0x47 || memcmp(p + 4, buf + 4, 16) != 0 || p[20] != at / TS_PACKET) return -1;
+        if (p[0] != 0x47 || memcmp(p + 4, buf + 4, 16) != 0 || p[20] != at / TS_PACKET ||
+            memcmp(p + 21, buf + 21, 8) != 0)
+            return -1;
     }
     return 0;
 }

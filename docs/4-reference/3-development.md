@@ -100,8 +100,9 @@ a `streamStates` field and the pid of the process it started.
   readers in one process, some of which can stop reading. The publisher is the bonded caller with
   `--sequence` (`--type plain` for one ordinary connection), which sends numbered messages of
   varying length (`tests/e2e/numbered_ts.h`), so a report per reader says whether a message was
-  lost, repeated, reordered, cut or came from another publisher. `serve_ffmpeg` has ffmpeg on
-  both ends.
+  lost, repeated, reordered, held up, cut or came from another publisher. `*serve_pauses` sends
+  in bursts (`--burst`), because a bonded input could stall when its publisher paused.
+  `serve_ffmpeg` has ffmpeg on both ends.
 - **ThreadSanitizer, end to end.** To run the scenarios against an instrumented relay, build
   `src/*.c` with `-fsanitize=thread -g -O1` in the `goryu-dev` image (linking libsrt and
   libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.0` from the image

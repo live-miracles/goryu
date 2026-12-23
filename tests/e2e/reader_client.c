@@ -16,6 +16,7 @@
  *   disordered   messages that came twice or out of order
  *   bad          messages that are not whole
  *   max_pause_ms longest time between two messages of the same run
+ *   max_delay_ms longest time from sending a message to reading it, latencies included
  *
  *   reader_client --port 24011 --streamid demo/key --report FILE [--host IP] [--count N]
  *                 [--freeze N]     the first N readers stop reading, connections up
@@ -27,6 +28,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -49,7 +51,7 @@ typedef struct reader {
     int port;
     int frozen;
     int read_events; /* what it is watched for */
-    double connected_at, closed_at, last_at, max_pause;
+    double connected_at, closed_at, last_at, max_pause, max_delay;
     long long messages, publishers, late_starts, missing, disordered, bad;
     uint64_t publisher, first, last;
 } reader_t;
@@ -69,10 +71,44 @@ static double now_s(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-static void write_report(const char *path) {
+/* The report is written on a thread of its own: a busy disk can hold a write up for a second,
+ * and that must not look like a pause in the stream. */
+static pthread_mutex_t g_report_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_report_cond = PTHREAD_COND_INITIALIZER;
+static char *g_report; /* the newest one, not written yet; under the lock */
+static int g_reports_end;
+
+static void *report_main(void *arg) {
+    const char *path = arg;
     char tmp[512];
     snprintf(tmp, sizeof tmp, "%s.tmp", path);
-    FILE *f = fopen(tmp, "w");
+    pthread_mutex_lock(&g_report_mu);
+    for (;;) {
+        while (!g_report && !g_reports_end)
+            pthread_cond_wait(&g_report_cond, &g_report_mu);
+        if (!g_report) break;
+        char *text = g_report;
+        g_report = NULL;
+        pthread_mutex_unlock(&g_report_mu);
+        FILE *f = fopen(tmp, "w");
+        if (f) {
+            int ok = fputs(text, f) >= 0;
+            if (fclose(f) == 0 && ok)
+                rename(tmp, path);
+            else
+                perror("reader_client: report");
+        }
+        free(text);
+        pthread_mutex_lock(&g_report_mu);
+    }
+    pthread_mutex_unlock(&g_report_mu);
+    return NULL;
+}
+
+static void write_report(void) {
+    char *text = NULL;
+    size_t size = 0;
+    FILE *f = open_memstream(&text, &size);
     if (!f) return;
     fputc('[', f);
     for (int i = 0; i < g_count; ++i) {
@@ -81,25 +117,31 @@ static void write_report(const char *path) {
                 "%s{\"reader\":%d,\"port\":%d,\"state\":\"%s\",\"frozen\":%s,\"closed_ms\":%.0f,"
                 "\"messages\":%lld,\"publishers\":%lld,\"first\":%llu,\"last\":%llu,"
                 "\"late_starts\":%lld,\"missing\":%lld,\"disordered\":%lld,\"bad\":%lld,"
-                "\"max_pause_ms\":%.0f}",
+                "\"max_pause_ms\":%.0f,\"max_delay_ms\":%.0f}",
                 i ? ",\n" : "", i, r->port, r->state, r->frozen ? "true" : "false",
                 r->closed_at ? (r->closed_at - r->connected_at) * 1000 : 0, r->messages,
                 r->publishers, (unsigned long long)r->first, (unsigned long long)r->last,
-                r->late_starts, r->missing, r->disordered, r->bad, r->max_pause * 1000);
+                r->late_starts, r->missing, r->disordered, r->bad, r->max_pause * 1000,
+                r->max_delay * 1000);
     }
     fputs("]\n", f);
     fclose(f);
-    rename(tmp, path);
+    pthread_mutex_lock(&g_report_mu);
+    free(g_report);
+    g_report = text;
+    pthread_cond_signal(&g_report_cond);
+    pthread_mutex_unlock(&g_report_mu);
 }
 
 static void check_message(reader_t *r, const unsigned char *buf, int len) {
-    double t = now_s();
+    double t = now_s(), sent_at;
     uint64_t publisher, number;
     ++r->messages;
-    if (numbered_ts_read(buf, len, &publisher, &number) != 0) {
+    if (numbered_ts_read(buf, len, &publisher, &number, &sent_at) != 0) {
         ++r->bad;
         return;
     }
+    if (t - sent_at > r->max_delay) r->max_delay = t - sent_at;
     if (!r->publishers || publisher != r->publisher) {
         ++r->publishers;
         r->publisher = publisher;
@@ -190,6 +232,9 @@ int main(int argc, char **argv) {
     struct sockaddr_in local;
     memset(&local, 0, sizeof local);
 
+    pthread_t reporter;
+    if (pthread_create(&reporter, NULL, report_main, (void *)report) != 0) return 2;
+
     srt_startup();
     int ep = srt_epoll_create();
     /* A frozen reader is still watched for its end. */
@@ -234,7 +279,7 @@ int main(int argc, char **argv) {
         srt_epoll_add_usock(ep, r->sock, &r->read_events);
     }
     fprintf(stderr, "reader_client: %d reader(s) tried\n", g_count);
-    write_report(report);
+    write_report();
 
     double start = now_s(), next_report = 0;
     int freezing = freeze > 0 && freeze_after > 0;
@@ -265,11 +310,16 @@ int main(int argc, char **argv) {
                 reader_t *r = &g_readers[i];
                 if (r->state[0] == 'o' && srt_getsockstate(r->sock) > SRTS_CONNECTED) end(r);
             }
-            write_report(report);
+            write_report();
             next_report = now_s() + 0.2;
         }
     }
-    write_report(report);
+    write_report();
+    pthread_mutex_lock(&g_report_mu);
+    g_reports_end = 1;
+    pthread_cond_signal(&g_report_cond);
+    pthread_mutex_unlock(&g_report_mu);
+    pthread_join(reporter, NULL);
     for (int i = 0; i < g_count; ++i)
         if (g_readers[i].state[0] == 'o') srt_close(g_readers[i].sock);
     srt_cleanup();
