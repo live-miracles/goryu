@@ -19,6 +19,10 @@ typedef struct active_session {
 } active_session_t;
 
 static pthread_mutex_t g_tracker_mu = PTHREAD_MUTEX_INITIALIZER;
+/* A sampler holds only its own slot's gate while calling libsrt. A socket taker
+ * takes the same gate before the table lock, so it cannot close a sampled socket. */
+static pthread_mutex_t g_sample_mu[MAX_ACTIVE_SESSIONS] = {[0 ... MAX_ACTIVE_SESSIONS - 1] =
+                                                               PTHREAD_MUTEX_INITIALIZER};
 static pthread_cond_t g_tracker_cond = PTHREAD_COND_INITIALIZER;
 static active_session_t g_active[MAX_ACTIVE_SESSIONS];
 static int g_active_threads = 0;
@@ -69,12 +73,14 @@ SRTSOCKET tracker_take_input(int slot, SRTSOCKET expected) {
 
     if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) return SRT_INVALID_SOCK;
 
+    pthread_mutex_lock(&g_sample_mu[slot]);
     pthread_mutex_lock(&g_tracker_mu);
     if (g_active[slot].in_use && g_active[slot].input_sock == expected) {
         sock = g_active[slot].input_sock;
         g_active[slot].input_sock = SRT_INVALID_SOCK;
     }
     pthread_mutex_unlock(&g_tracker_mu);
+    pthread_mutex_unlock(&g_sample_mu[slot]);
 
     return sock;
 }
@@ -84,12 +90,14 @@ SRTSOCKET tracker_take_output(int slot, SRTSOCKET expected) {
 
     if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) return SRT_INVALID_SOCK;
 
+    pthread_mutex_lock(&g_sample_mu[slot]);
     pthread_mutex_lock(&g_tracker_mu);
     if (g_active[slot].in_use && g_active[slot].output_sock == expected) {
         sock = g_active[slot].output_sock;
         g_active[slot].output_sock = SRT_INVALID_SOCK;
     }
     pthread_mutex_unlock(&g_tracker_mu);
+    pthread_mutex_unlock(&g_sample_mu[slot]);
 
     return sock;
 }
@@ -158,8 +166,21 @@ static claim_result_t claim_once(int slot, const char *streamid, long long now, 
         long long input_age_ms = 0;
         if (may_take_over && stream_state_input_age_ms(holder, now, &input_age_ms) == 0 &&
             input_age_ms >= DUPLICATE_TAKEOVER_STALE_MS) {
-            take_slot_sockets(holder, sockets, count);
-            *took_over = 1;
+            /* Never wait for a sampler with the table lock held. Recheck the
+             * holder and its age after taking its gate: either may have changed. */
+            pthread_mutex_unlock(&g_tracker_mu);
+            pthread_mutex_lock(&g_sample_mu[holder]);
+            pthread_mutex_lock(&g_tracker_mu);
+            long long rechecked_age = 0;
+            if (holder_of(streamid) == holder &&
+                stream_state_input_age_ms(holder, now_ms(), &rechecked_age) == 0 &&
+                rechecked_age >= DUPLICATE_TAKEOVER_STALE_MS) {
+                take_slot_sockets(holder, sockets, count);
+                *took_over = 1;
+            }
+            pthread_mutex_unlock(&g_tracker_mu);
+            pthread_mutex_unlock(&g_sample_mu[holder]);
+            return result;
         }
     } else if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS || !g_active[slot].in_use ||
                g_active[slot].streamid[0] || stream_state_begin(slot, streamid) != 0) {
@@ -246,12 +267,15 @@ void tracker_close_all(void) {
     SRTSOCKET sockets[MAX_ACTIVE_SESSIONS * 2];
     int count = 0;
 
-    pthread_mutex_lock(&g_tracker_mu);
+    /* One slot at a time: the listener is already closed, so no session can register
+     * behind the loop. */
     for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i) {
-        if (!g_active[i].in_use) continue;
-        take_slot_sockets(i, sockets, &count);
+        pthread_mutex_lock(&g_sample_mu[i]);
+        pthread_mutex_lock(&g_tracker_mu);
+        if (g_active[i].in_use) take_slot_sockets(i, sockets, &count);
+        pthread_mutex_unlock(&g_tracker_mu);
+        pthread_mutex_unlock(&g_sample_mu[i]);
     }
-    pthread_mutex_unlock(&g_tracker_mu);
 
     for (int i = 0; i < count; ++i) {
         srt_close(sockets[i]);
@@ -274,7 +298,15 @@ static int socket_is_tracked(int slot, SRTSOCKET sock, int output) {
 
 void tracker_read_sockets(int slot, SRTSOCKET input, SRTSOCKET output, tracker_read_fn read_fn,
                           void *ctx) {
+    if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) {
+        read_fn(0, 0, ctx);
+        return;
+    }
+    pthread_mutex_lock(&g_sample_mu[slot]);
     pthread_mutex_lock(&g_tracker_mu);
-    read_fn(socket_is_tracked(slot, input, 0), socket_is_tracked(slot, output, 1), ctx);
+    int input_tracked = socket_is_tracked(slot, input, 0);
+    int output_tracked = socket_is_tracked(slot, output, 1);
     pthread_mutex_unlock(&g_tracker_mu);
+    read_fn(input_tracked, output_tracked, ctx);
+    pthread_mutex_unlock(&g_sample_mu[slot]);
 }

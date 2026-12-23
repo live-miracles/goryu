@@ -51,32 +51,6 @@ static double now_s(void) {
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
 }
 
-/*
- * Send one message, retrying briefly when libsrt reports the group as lost. Two nightly CI
- * runs (bonded_legs, bonded_flap) ended with libsrt 1.5.6 logging "sendBroadcast: IPE:
- * reported pending sockets, but EID is empty" and failing a send with a connection-lost
- * error, which killed the caller although the relay was healthy. That was not reproduced
- * locally (20 runs, idle and loaded), so this is a bounded workaround: a group that stays
- * lost for SEND_RETRY_S is a real failure and the caller exits, as before.
- */
-#define SEND_RETRY_S 2.0
-#define SEND_RETRY_PAUSE_US 20000
-
-static int send_message(SRTSOCKET group, const char *buf, int n) {
-    double first_failure = 0;
-    for (;;) {
-        if (srt_sendmsg2(group, buf, n, NULL) != SRT_ERROR) return 0;
-        if (srt_getlasterror(NULL) != SRT_ECONNLOST) return -1;
-        double t = now_s();
-        if (first_failure == 0) {
-            first_failure = t;
-            fprintf(stderr, "bonded_caller: send failed with connection lost, retrying\n");
-        }
-        if (t - first_failure >= SEND_RETRY_S) return -1;
-        usleep(SEND_RETRY_PAUSE_US);
-    }
-}
-
 static struct sockaddr_in make_addr(const char *ip, int port) {
     struct sockaddr_in sa;
     memset(&sa, 0, sizeof sa);
@@ -89,25 +63,66 @@ static struct sockaddr_in make_addr(const char *ip, int port) {
     return sa;
 }
 
-/* srt_connect_group returns once one leg is up; the others may still be connecting.
- * Sending before they are members lets the group run on a single leg for a while, and a
- * leg that joins late can stay idle (seen once, on the Dec 10 nightly: the first leg never
- * carried data, and dropping the other left the group with nothing). Wait, bounded, until
- * every leg is a member that is no longer pending, and say what was seen if not. */
-static void wait_for_members(SRTSOCKET group, int legs) {
-    SRT_SOCKGROUPDATA data[MAX_LEGS];
-    size_t n = 0;
+static SRT_MEMBERSTATUS member_state(SRTSOCKET group, SRTSOCKET leg) {
+    SRT_SOCKGROUPDATA data[2 * MAX_LEGS];
+    size_t n = 2 * MAX_LEGS;
+    if (srt_group_data(group, data, &n) == SRT_ERROR) return SRT_GST_BROKEN;
+    for (size_t i = 0; i < n; ++i)
+        if (data[i].id == leg) return data[i].memberstate;
+    return SRT_GST_BROKEN; /* no longer a member */
+}
+
+/*
+ * A leg that joins a group which is already connected connects in the background. Wait,
+ * bounded, until it has, or until it has failed.
+ */
+static int wait_connected(SRTSOCKET leg) {
     for (int i = 0; i < 100; ++i) {
-        n = MAX_LEGS;
-        if (srt_group_data(group, data, &n) != SRT_ERROR && (int)n >= legs) {
-            int pending = 0;
-            for (size_t k = 0; k < n; ++k)
-                if (data[k].memberstate == SRT_GST_PENDING) ++pending;
-            if (!pending) return;
-        }
+        SRT_SOCKSTATUS st = srt_getsockstate(leg);
+        if (st == SRTS_CONNECTED) return 1;
+        if (st >= SRTS_BROKEN) return 0;
         usleep(50000);
     }
-    fprintf(stderr, "bonded_caller: %zu of %d leg(s) ready after 5 s, sending anyway\n", n, legs);
+    return 0;
+}
+
+/*
+ * Wait, bounded, until no leg is pending, and replace any leg libsrt has left stuck.
+ * Call it after every srt_connect_group.
+ *
+ * libsrt 1.5.6 marks a new member PENDING in groupConnect only after connectIn() has
+ * sent the handshake. If the handshake completes first (a busy CI runner), that write
+ * overwrites the IDLE the receive thread has just set, and the member stays PENDING on a
+ * connected socket for good: the first send closes it, and with every leg stuck it fails
+ * with "Connection was broken". libsrt sets IDLE before it reports the socket CONNECTED,
+ * so reading the socket state first and the member state second cannot mistake a leg
+ * that is still connecting for a stuck one. A stuck leg is closed only once its
+ * replacement is connected: if the relay saw the group empty it would end the session,
+ * and then reject the replacement as belonging to the old group.
+ */
+static void settle_legs(SRTSOCKET group, SRT_SOCKGROUPCONFIG *cfg, const struct sockaddr_in *src,
+                        int legs, const struct sockaddr_in *target) {
+    int pending = 0;
+    for (int attempt = 0; attempt < 100; ++attempt) {
+        pending = 0;
+        for (int i = 0; i < legs; ++i) {
+            SRT_SOCKSTATUS st = srt_getsockstate(cfg[i].id);
+            if (member_state(group, cfg[i].id) != SRT_GST_PENDING) continue;
+            ++pending;
+            if (st != SRTS_CONNECTED) continue;
+            SRT_SOCKGROUPCONFIG again = srt_prepare_endpoint(
+                (const struct sockaddr *)&src[i], (const struct sockaddr *)target, sizeof *target);
+            again.weight = cfg[i].weight;
+            if (srt_connect_group(group, &again, 1) == SRT_ERROR) die("replace stuck leg");
+            if (!wait_connected(again.id)) die("replacement leg did not connect");
+            srt_close(cfg[i].id);
+            cfg[i].id = again.id;
+            fprintf(stderr, "bonded_caller: leg %d was stuck pending, replaced it\n", i);
+        }
+        if (!pending) return;
+        usleep(50000);
+    }
+    fprintf(stderr, "bonded_caller: %d leg(s) still pending after 5 s, sending anyway\n", pending);
 }
 
 int main(int argc, char **argv) {
@@ -217,7 +232,7 @@ int main(int argc, char **argv) {
 
     if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
     fprintf(stderr, "bonded_caller: connected, %d leg(s)\n", legs);
-    wait_for_members(group, legs);
+    settle_legs(group, cfg, src, legs, &target);
 
     double start = now_s();
     int dropped = 0, added = 0;
@@ -232,11 +247,13 @@ int main(int argc, char **argv) {
             dropped = 1;
             fprintf(stderr, "bonded_caller: dropped leg %d\n", drop_leg);
         }
-        if (add_local && !added && t >= add_after) {
-            struct sockaddr_in extra_src = make_addr(add_local, 0);
-            SRT_SOCKGROUPCONFIG extra = srt_prepare_endpoint(
-                (struct sockaddr *)&extra_src, (struct sockaddr *)&target, sizeof target);
-            if (srt_connect_group(group, &extra, 1) == SRT_ERROR) die("add leg");
+        if (add_local && !added && t >= add_after && legs < MAX_LEGS) {
+            src[legs] = make_addr(add_local, 0);
+            cfg[legs] = srt_prepare_endpoint((struct sockaddr *)&src[legs],
+                                             (struct sockaddr *)&target, sizeof target);
+            if (srt_connect_group(group, &cfg[legs], 1) == SRT_ERROR) die("add leg");
+            ++legs;
+            settle_legs(group, cfg, src, legs, &target);
             added = 1;
             fprintf(stderr, "bonded_caller: added leg %s\n", add_local);
         }
@@ -252,6 +269,7 @@ int main(int argc, char **argv) {
                 if (srt_connect_group(group, &again, 1) == SRT_ERROR) die("flap reconnect");
                 cfg[flap_leg].id = again.id;
                 cfg[flap_leg].weight = again.weight;
+                settle_legs(group, cfg, src, legs, &target);
                 flap_leg_up = 1;
             }
             ++flap_done;
@@ -260,7 +278,7 @@ int main(int argc, char **argv) {
 
         size_t n = fread(buf, 1, sizeof buf, stdin);
         if (n == 0) break;
-        if (send_message(group, buf, (int)n) != 0) die("srt_sendmsg2");
+        if (srt_sendmsg2(group, buf, (int)n, NULL) == SRT_ERROR) die("srt_sendmsg2");
         ++sent;
     }
     fprintf(stderr, "bonded_caller: sent %lld message(s)\n", sent);

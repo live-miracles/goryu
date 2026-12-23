@@ -43,4 +43,6 @@ Why Goryu is built the way it is; each record names the alternatives that were r
 - [0015 The tracker decides who holds a streamid, and one release ends a session](adr/0015-the-tracker-decides-who-holds-a-streamid.md)
 - [0016 The output owns the downstream connection](adr/0016-the-output-owns-the-downstream-connection.md)
 - [0017 The input owns the publisher connection](adr/0017-the-input-owns-the-publisher-connection.md)
+- [0018 Log libsrt's rejected handshakes with their peer](adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)
+- [0019 Sample sockets under per-slot gates](adr/0019-sample-sockets-under-per-slot-gates.md)
 - [0020 Ask a publish hook before a new publisher claims its stream](adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)
