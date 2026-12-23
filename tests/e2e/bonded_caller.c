@@ -14,12 +14,21 @@
  *                 [--drop-leg INDEX --drop-after SECONDS]
  *                 [--add-local IP --add-after SECONDS]
  *                 [--flap-leg INDEX --flap-interval SECONDS --flap-toggles N]
- *                 [--type broadcast|backup] [--weights W,W,...]
+ *                 [--type broadcast|backup|plain] [--weights W,W,...]
+ *                 [--sequence KBPS] [--messages N] [--hold SECONDS]
  *
  * --type backup sends a main/backup group: the leg with the highest weight (from
  * --weights, one per leg in --locals order) carries the stream and the others stay
  * idle until it becomes unstable. The default is broadcast, where every leg carries
  * everything.
+ *
+ * --type plain sends over one ordinary connection instead of a group (--locals and the leg
+ * options do not apply).
+ *
+ * --sequence sends the numbered stream of numbered_ts.h at that rate instead of stdin, for
+ * --messages messages (default: until killed), then keeps the connection up for --hold
+ * seconds without sending: one second lets the last messages arrive, more makes the
+ * publisher stale.
  *
  * --flap-leg closes the leg, then reconnects it, then closes it again, every
  * --flap-interval seconds, N times in all: a link that keeps going up and down.
@@ -35,6 +44,8 @@
 #include <unistd.h>
 
 #include <srt/srt.h>
+
+#include "numbered_ts.h"
 
 #define TS_CHUNK 1316 /* 7 TS packets: the default SRT live payload size */
 #define MAX_LEGS 8
@@ -141,6 +152,9 @@ int main(int argc, char **argv) {
     int flap_toggles = 0;
     const char *type = "broadcast";
     const char *weights = "";
+    int sequence_kbps = 0;
+    long long messages = 0;
+    double hold = 1;
 
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *k = argv[i];
@@ -175,6 +189,12 @@ int main(int argc, char **argv) {
             type = v;
         else if (!strcmp(k, "--weights"))
             weights = v;
+        else if (!strcmp(k, "--sequence"))
+            sequence_kbps = atoi(v);
+        else if (!strcmp(k, "--messages"))
+            messages = atoll(v);
+        else if (!strcmp(k, "--hold"))
+            hold = atof(v);
         else {
             fprintf(stderr, "bonded_caller: unknown option %s\n", k);
             return 2;
@@ -186,12 +206,14 @@ int main(int argc, char **argv) {
     }
 
     srt_startup();
-    if (strcmp(type, "broadcast") != 0 && strcmp(type, "backup") != 0) {
-        fprintf(stderr, "bonded_caller: --type must be broadcast or backup\n");
+    int plain = strcmp(type, "plain") == 0;
+    if (!plain && strcmp(type, "broadcast") != 0 && strcmp(type, "backup") != 0) {
+        fprintf(stderr, "bonded_caller: --type must be broadcast, backup or plain\n");
         return 2;
     }
-    SRTSOCKET group =
-        srt_create_group(strcmp(type, "backup") == 0 ? SRT_GTYPE_BACKUP : SRT_GTYPE_BROADCAST);
+    SRTSOCKET group = plain ? srt_create_socket()
+                            : srt_create_group(strcmp(type, "backup") == 0 ? SRT_GTYPE_BACKUP
+                                                                           : SRT_GTYPE_BROADCAST);
     if (group == SRT_INVALID_SOCK) die("srt_create_group");
 
     /* Groups are live-only, so no SRTO_TRANSTYPE (libsrt rejects it on a group). */
@@ -230,9 +252,17 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
-    fprintf(stderr, "bonded_caller: connected, %d leg(s)\n", legs);
-    settle_legs(group, cfg, src, legs, &target);
+    if (plain) {
+        if (srt_connect(group, (struct sockaddr *)&target, sizeof target) == SRT_ERROR)
+            die("srt_connect");
+        fprintf(stderr, "bonded_caller: connected, plain\n");
+        drop_leg = flap_leg = -1;
+        add_local = NULL;
+    } else {
+        if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
+        fprintf(stderr, "bonded_caller: connected, %d leg(s)\n", legs);
+        settle_legs(group, cfg, src, legs, &target);
+    }
 
     double start = now_s();
     int dropped = 0, added = 0;
@@ -240,6 +270,9 @@ int main(int argc, char **argv) {
     double next_flap_at = flap_interval;
     char buf[TS_CHUNK];
     long long sent = 0;
+    uint64_t run = (uint64_t)getpid() << 32 | (uint64_t)(start * 1000);
+    unsigned cc = 0;
+    double due = start;
     for (;;) {
         double t = now_s() - start;
         if (drop_leg >= 0 && drop_leg < legs && !dropped && t >= drop_after) {
@@ -276,12 +309,22 @@ int main(int argc, char **argv) {
             next_flap_at = t + flap_interval;
         }
 
-        size_t n = fread(buf, 1, sizeof buf, stdin);
-        if (n == 0) break;
+        size_t n;
+        if (sequence_kbps > 0) {
+            if (messages > 0 && sent >= messages) break;
+            n = (size_t)numbered_ts_write((unsigned char *)buf, run, (uint64_t)sent, &cc);
+            double wait = due - now_s();
+            if (wait > 0) usleep((useconds_t)(wait * 1e6));
+            due += (double)n * 8 / 1000 / sequence_kbps;
+        } else {
+            n = fread(buf, 1, sizeof buf, stdin);
+            if (n == 0) break;
+        }
         if (srt_sendmsg2(group, buf, (int)n, NULL) == SRT_ERROR) die("srt_sendmsg2");
         ++sent;
     }
     fprintf(stderr, "bonded_caller: sent %lld message(s)\n", sent);
+    if (sequence_kbps > 0) usleep((useconds_t)(hold * 1e6));
 
     srt_close(group);
     srt_cleanup();
