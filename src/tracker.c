@@ -267,16 +267,15 @@ void tracker_close_all(void) {
     SRTSOCKET sockets[MAX_ACTIVE_SESSIONS * 2];
     int count = 0;
 
-    for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
-        pthread_mutex_lock(&g_sample_mu[i]);
-    pthread_mutex_lock(&g_tracker_mu);
+    /* One slot at a time: the listener is already closed, so no session can register
+     * behind the loop. */
     for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i) {
-        if (!g_active[i].in_use) continue;
-        take_slot_sockets(i, sockets, &count);
-    }
-    pthread_mutex_unlock(&g_tracker_mu);
-    for (int i = MAX_ACTIVE_SESSIONS - 1; i >= 0; --i)
+        pthread_mutex_lock(&g_sample_mu[i]);
+        pthread_mutex_lock(&g_tracker_mu);
+        if (g_active[i].in_use) take_slot_sockets(i, sockets, &count);
+        pthread_mutex_unlock(&g_tracker_mu);
         pthread_mutex_unlock(&g_sample_mu[i]);
+    }
 
     for (int i = 0; i < count; ++i) {
         srt_close(sockets[i]);

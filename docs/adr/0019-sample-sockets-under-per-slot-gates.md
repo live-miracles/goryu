@@ -4,7 +4,7 @@ The sampler held the session-table lock across libsrt statistics calls. In a loo
 
 In a repeat on the same host after this change, registration waited at most 0.000544 ms, while a sample took up to 144 ms. All 100 original streams continued forwarding, but the test ran under load and two connection probes logged libsrt errors, so these are diagnostic observations, not capacity limits. Parallel sampling can still contend inside libsrt.
 
-Each slot now has a sampling gate. A sampler takes it, checks its sockets under the table lock, releases the table lock and reads libsrt before releasing the gate. A taker takes the same gate before the table lock. Takeover rechecks the holder and its age after waiting for the gate. Shutdown acquires all gates in slot order before taking the table lock, then untracks the sockets and closes them after releasing the locks. This preserves the single-closer rule in [ADR 0011](0011-a-socket-is-untracked-before-it-is-closed.md) without holding the table lock across libsrt calls.
+Each slot now has a sampling gate. A sampler takes it, checks its sockets under the table lock, releases the table lock and reads libsrt before releasing the gate. A taker takes the same gate before the table lock. Takeover rechecks the holder and its age after waiting for the gate. Shutdown untracks the sockets one slot at a time, holding only that slot's gate and the table lock, and closes them all after the last slot; the listener is already closed, so no session can register behind it. This preserves the single-closer rule in [ADR 0011](0011-a-socket-is-untracked-before-it-is-closed.md) without holding the table lock across libsrt calls.
 
 ## Alternatives and consequences
 
