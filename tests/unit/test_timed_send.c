@@ -3,6 +3,7 @@
 #include "../../src/timed_send.h"
 #include "test.h"
 
+#include <errno.h>
 #include <stdlib.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -74,6 +75,7 @@ static void test_a_peer_that_never_reads_is_given_up_on(void) {
     memset(data, 'x', LEN);
     long long start = now_ms();
     CHECK(send_all_within(sv[0], data, LEN, 300) == -1);
+    CHECK(errno == ETIMEDOUT);
     long long took = now_ms() - start;
     CHECK(took >= 250);
     CHECK(took < 2000);
@@ -120,6 +122,7 @@ static void test_a_closed_peer_is_an_error_not_a_signal(void) {
     close(sv[1]);
     long long start = now_ms();
     CHECK(send_all_within(sv[0], "x", 1, 1000) == -1);
+    CHECK(errno == EPIPE);
     CHECK(now_ms() - start < 500);
     close(sv[0]);
 }

@@ -38,13 +38,13 @@ typedef enum publish_hook_result {
     PUBLISH_HOOK_OK,           /* 200 */
     PUBLISH_HOOK_FORBIDDEN,    /* 403 */
     PUBLISH_HOOK_OTHER_STATUS, /* any other status */
-    PUBLISH_HOOK_NOT_ASKED,    /* no answer to go by: connect, send, timeout, not HTTP */
+    PUBLISH_HOOK_NO_ANSWER,    /* no answer to go by: connect, send, timeout, not HTTP */
 } publish_hook_result_t;
 
 typedef struct publish_hook_reply {
     publish_hook_result_t result;
-    int status;      /* the HTTP status; 0 for PUBLISH_HOOK_NOT_ASKED */
-    char cause[128]; /* why, for PUBLISH_HOOK_NOT_ASKED; "" otherwise */
+    int status;      /* the HTTP status; 0 for PUBLISH_HOOK_NO_ANSWER */
+    char cause[128]; /* why, for PUBLISH_HOOK_NO_ANSWER; "" otherwise */
 } publish_hook_reply_t;
 
 /* Asks the hook once about a publisher and blocks for at most `timeout_ms`, which covers

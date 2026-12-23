@@ -45,7 +45,7 @@ a `streamStates` field and the pid of the process it started.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
   work dir, so a running relay is not touched. They need `ffmpeg` with SRT, `curl`,
-  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about eight minutes.
+  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about seven minutes.
   A scenario with a failed check prints the relay's last 40 log lines, the tails of the
   publisher, downstream sink and bonded caller logs, and the status
   API response, because the work dir is gone once CI ends. The status response is also
@@ -55,7 +55,8 @@ a `streamStates` field and the pid of the process it started.
   bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_shutdown
   hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
   hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked
-  bonded_hook_down_reconnect bonded_hook_stall
+  bonded_hook_down_reconnect bonded_hook_stall hook_departed bonded_hook_departed
+  hook_shutdown_answered
   bonded_abrupt_end unknown_key status_idle_client long_output_streamid status_small_stack`.
 - **Config and status edge cases.** `bad_config` refuses malformed files (a duplicate key,
   a nested object, text after the object, a missing comma) and `unknown_key` checks that a

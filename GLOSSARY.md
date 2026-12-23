@@ -81,7 +81,7 @@ The operator's HTTP endpoint that Goryu asks whether a publisher may use a strea
 _Avoid_: auth hook, webhook, callback
 
 **Refused publisher**:
-A publisher the publish hook did not allow, or could not be asked about. Its session ends without a stream. Not a rejected duplicate publisher, which loses to an active stream, nor a rejected handshake, which never becomes a session.
+A new publisher the publish hook did not allow, or could not be asked about. Its session ends without a stream. A running session is not one: before a reconnect only a `403` ends it (`reason=hook_refused`), and a hook that cannot be asked lets it go on. Nor is a refused publisher a rejected duplicate, which loses to an active stream, or a rejected handshake, which never becomes a session.
 
 **Status API**:
 The loopback-only JSON endpoint that reports every active stream, its legs and its output.

@@ -53,6 +53,17 @@ once. The session holds one of the 256 table entries while it waits, and shutdow
 for the session, so the limit is short; an encoder reconnects by itself anyway. Each
 session asks from its own thread, so a slow hook delays no other stream.
 
+A publisher that was allowed but disconnected while the question was pending ends there,
+without claiming the stream or connecting downstream, and so does one whose answer comes
+after shutdown began:
+
+```
+Publisher dropped after the publish hook answered peer=10.0.1.20:51234 reason=input_disconnected streamid=camera1/main
+```
+
+`reason` is `input_disconnected` or `shutdown`. Only a disconnect the relay has noticed
+counts: a link that just went dead is noticed after SRT's idle timeout of 5 s.
+
 **When the hook is down or does not answer, new publishers are refused** and running
 streams go on, also through a [downstream reconnect](#before-a-reconnect). An encoder that drops while the hook is down cannot come back
 until the hook does, so run it as carefully as Goryu itself.

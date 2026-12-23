@@ -98,8 +98,9 @@ Content-Type: application/json
 ```
 
 - `streamid` is what the publisher sent, in whatever form your encoders use
-  (`#!::r=...`, `publish:...`, `app/stream`, a bare key). Goryu does not parse it, and
-  passes on bytes that are not UTF-8 unchanged. It is `""` when the publisher set none.
+  (`#!::r=...`, `publish:...`, `app/stream`, a bare key). Goryu does not parse it. A
+  streamid that is not valid UTF-8 is sent with its bytes unchanged, so a strict JSON parser
+  may reject the request. It is `""` when the publisher set none.
 - `ip` is the publisher's address; for a bonded publisher, that of the leg that
   connected first.
 

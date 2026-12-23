@@ -49,6 +49,21 @@ static int hook_may_reconnect(const void *ctx, const char *streamid, const char 
     return publish_hook_allows_reconnect(ctx, streamid, ip, port);
 }
 
+/* Whether an admitted publisher's session has to end anyway, logged. The hook can take 2 s:
+ * after shutdown began the session would still make its first downstream connect (up to
+ * 3 s), and a publisher that left meanwhile would still claim its streamid, possibly taking
+ * over a stale stream, and connect downstream. */
+static int gone_while_asking(const session_t *s) {
+    const char *reason = !relay_running()              ? "shutdown"
+                         : !input_connected(&s->input) ? "input_disconnected"
+                                                       : NULL;
+    if (!reason) return 0;
+    relay_logf("Publisher dropped after the publish hook answered peer=%s:%d reason=%s "
+               "streamid=%s\n",
+               s->peer_ip, s->peer_port, reason, streamid_or_empty(s->input.streamid));
+    return 1;
+}
+
 /* ---- the session ---- */
 
 static void *session_main(void *arg) {
@@ -76,10 +91,9 @@ static void *session_main(void *arg) {
                default_streamid);
 
     /* Before the claim, so a refused publisher neither waits as a duplicate nor takes over
-     * a stale stream. The answer can come after shutdown began: that session would still
-     * make its first downstream connect (up to 3 s), so it ends here instead. */
+     * a stale stream. */
     if (!publish_hook_admits(hook, s.input.streamid, s.peer_ip, s.peer_port) ||
-        (hook->enabled && !relay_running())) {
+        (hook->enabled && gone_while_asking(&s))) {
         tracker_release(s.slot, conn);
         return NULL;
     }

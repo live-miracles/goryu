@@ -5,7 +5,8 @@
  * with the status in a file, read again for each request, so a scenario can change the
  * answer while the relay runs. Each request gets its own thread, so one that hangs does
  * not hold up the next. The word "hang" in the file means: take the request and never
- * answer.
+ * answer; "wait" means: answer with whatever the file says once it no longer says "wait",
+ * so a scenario can act while a question is pending.
  *
  *   hook_server --port 24300 --answer-file /tmp/answer
  */
@@ -56,6 +57,12 @@ static void *serve(void *arg) {
     printf("hook_server: answer=%s request=%.*s body=%s\n", answer, (int)strcspn(request, "\r\n"),
            request, body ? body + 4 : "");
     fflush(stdout);
+    /* At most 10 s, which is past every deadline of the relay's. An empty read is the
+     * file being rewritten. */
+    for (int i = 0; i < 500 && (!answer[0] || strcmp(answer, "wait") == 0); ++i) {
+        usleep(20000);
+        read_answer(answer, sizeof answer);
+    }
     if (strcmp(answer, "hang") == 0) {
         while (recv(fd, request, sizeof request, 0) > 0)
             ;

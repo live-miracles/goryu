@@ -95,9 +95,9 @@ write_hook_config() { # write_hook_config <file>
         "$IN" "$OUT" "$STATUS" "$HOOK" >"$1"
 }
 
-hook_answers() { echo "$1" >"$WORK/hook-answer"; } # hook_answers <HTTP status, or hang>
+hook_answers() { echo "$1" >"$WORK/hook-answer"; } # hook_answers <HTTP status, hang or wait>
 
-start_hook() { # start_hook <HTTP status, or hang>; sets HOOK_PID
+start_hook() { # start_hook <HTTP status, hang or wait>; sets HOOK_PID
     hook_answers "$1"
     "$HOOK_SERVER" --port "$HOOK" --answer-file "$WORK/hook-answer" >>"$WORK/hook.log" 2>&1 &
     HOOK_PID=$!
@@ -420,7 +420,7 @@ scenario_downstream_drops() {
     start_goryu "$WORK/c.json" "$WORK/g.log"
     LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" --hold-ms 50 >"$WORK/closing-sink.log" 2>&1 &
     PIDS+=("$!")
-    check "the closing sink is listening" wait_for 5 ss -Hlnu "sport = :$OUT"
+    check "the closing sink is listening" wait_for 5 sink_listening
     PUB_RATE=4M start_pub "demo/drop"
     check "the downstream accepted the relay's connection" wait_for 10 log_has "accepted" "$WORK/closing-sink.log"
     check "send failures are retried with the first delay" wait_for 15 log_has "Output send retry .* failures=1 retry_ms=1000" "$WORK/g.log"
@@ -904,7 +904,7 @@ hook_decides() { # hook_decides <plain|bonded>
     LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" >"$WORK/closing-sink.log" 2>&1 &
     local closing_sink=$!
     PIDS+=("$closing_sink")
-    check "the closing sink is listening" wait_for 5 ss -Hlnu "sport = :$OUT"
+    check "the closing sink is listening" wait_for 5 sink_listening
     start_goryu "$WORK/c.json" "$WORK/g.log"
     check "the startup log names the hook's host and port" log_has "Publish hook on: asking 127.0.0.1:$HOOK " "$WORK/g.log"
 
@@ -1013,6 +1013,52 @@ scenario_hook_shutdown() {
     check "and exits with status 0" test "$rc" -eq 0
 }
 
+# A publisher that leaves while its question is pending must not claim the stream or make a
+# downstream connection once the hook allows it. The answer is held back until the relay has
+# had time to see it leave, and still has to arrive within the hook's 2 s.
+hook_outlives_its_publisher() { # hook_outlives_its_publisher <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook wait
+    LD_LIBRARY_PATH="$LIB_DIR" "$CLOSING_SINK" --port "$OUT" >"$WORK/closing-sink.log" 2>&1 &
+    PIDS+=("$!")
+    check "the closing sink is listening" wait_for 5 sink_listening
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/gone
+    check "a request is pending" wait_for 10 log_has '"streamid":"demo/gone"' "$WORK/hook.log"
+    # Either publisher has to close its connection, or the relay sees nothing for 5 s. The
+    # bonded caller does when its input ends, so its ffmpeg is the one to stop.
+    local source="$PUB_PID"
+    [[ "$1" == bonded ]] && source="${PIDS[${#PIDS[@]} - 2]}"
+    kill "$source"
+    # Not waiting for the process: libsrt's cleanup in it can take about a second.
+    sleep 0.8
+    hook_answers 200
+    check "the session ends when the answer comes, and says why" wait_for 5 log_has \
+        "Publisher dropped after the publish hook answered peer=127\\.0\\.0\\.[12]:[0-9]* reason=input_disconnected streamid=demo/gone\$" "$WORK/g.log"
+    sleep 1
+    check "no downstream connection was made" log_lacks accepted "$WORK/closing-sink.log"
+    check "it has no stream" no_stream demo/gone
+}
+scenario_hook_departed() { ports 43; hook_outlives_its_publisher plain; }
+scenario_bonded_hook_departed() { ports 44; hook_outlives_its_publisher bonded; }
+
+# An answer that allows the publisher after shutdown began ends the session too.
+scenario_hook_shutdown_answered() {
+    ports 45
+    write_hook_config "$WORK/c.json"
+    start_hook wait
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/wait
+    check "a request is pending" wait_for 10 log_has '"streamid":"demo/wait"' "$WORK/hook.log"
+    kill -TERM "$GPID"
+    sleep 0.3
+    hook_answers 200
+    check "SIGTERM exits" exited_within "$GPID" 6
+    check "the dropped publisher is logged" log_has \
+        "Publisher dropped after the publish hook answered .* reason=shutdown streamid=demo/wait\$" "$WORK/g.log"
+    check "and no downstream connect was tried" log_lacks "srt_connect" "$WORK/g.log"
+}
+
 # The hook is asked again before a downstream reconnect, so a key revoked while its stream
 # is up ends the session once the downstream drops the stream, and not before.
 hook_revokes_a_live_stream() { # hook_revokes_a_live_stream <plain|bonded>
@@ -1112,7 +1158,8 @@ scenario_hook_reconnect_shutdown() {
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
-    hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall)
+    hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
+    hook_departed bonded_hook_departed hook_shutdown_answered)
 SELECTED=("${@:-${ALL[@]}}")
 
 for name in "${SELECTED[@]}"; do

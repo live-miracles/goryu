@@ -60,8 +60,9 @@ same listener and handled by the same session code, without legs.
 
 The caller's `streamid` is read off the accepted socket. With a
 [publish hook](../2-usage/1-configuration.md#publish-hook) the session thread asks it about
-that streamid first and ends if the answer is not `200`: after accept, so libsrt's
-receiving thread never waits for it, and before the claim. The streamid is then used as the key of a
+that streamid first and ends if the answer is not `200`, or if the publisher left or
+shutdown began meanwhile: after accept, so libsrt's receiving thread never waits for it, and
+before the claim. The streamid is then used as the key of a
 shared per-stream state slot. It is also copied onto the outgoing connection,
 so one listener multiplexes many streams to distinct downstream streamids. A
 second publisher on an already-active streamid is either rejected or takes over

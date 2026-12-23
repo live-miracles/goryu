@@ -82,6 +82,7 @@ Navigation only; correct an entry when a change makes it stale.
   refusal is a message and is unit-tested.
 - `src/session.c` - one session thread (`session_main`): the order a session lives in
   (open the input, ask the publish hook, claim the stream, connect the output, the read/send loop, release);
+  a publisher that left, or a shutdown that began, while the hook was asked ends before the claim;
   `session_spawn` starts it.
 - `src/input.c` - a session's connection to the publisher (`input_open`, `input_recv`,
   `input_connected`): the streamid (the connection's, else the downstream URI's), and
@@ -231,7 +232,7 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
   (every null rule), the stream state table, the command line, the log line, the publish hook's HTTP client.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds, starts the binary from
   `goryu.json`, checks the usage failure, the status endpoint and the pid.
-- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about six minutes) - the
+- `bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker; about seven minutes) - the
   relay with real publishers and downstreams: forwarding, retry and recovery,
   duplicate rejection and stale takeover, passphrase handling, shutdown, bad config,
   connection churn, a downstream that accepts and then drops (`tests/e2e/closing_sink.c`),

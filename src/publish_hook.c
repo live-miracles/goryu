@@ -138,7 +138,10 @@ static int exchange(int fd, const publish_hook_t *hook, const char *request, siz
                     long long deadline, char *cause, size_t cause_sz) {
     if (!connect_until(fd, hook, deadline, cause, cause_sz)) return 0;
     if (send_all_within(fd, request, len, left_ms(deadline)) != 0) {
-        snprintf(cause, cause_sz, "the request could not be sent");
+        if (errno == ETIMEDOUT)
+            snprintf(cause, cause_sz, "timed out sending the request");
+        else
+            snprintf(cause, cause_sz, "send: %s", strerror(errno));
         return 0;
     }
     return read_status(fd, deadline, cause, cause_sz);
@@ -149,7 +152,7 @@ publish_hook_reply_t publish_hook_ask(const publish_hook_t *hook, const char *st
     long long deadline = now_ms() + timeout_ms;
     publish_hook_reply_t reply;
     memset(&reply, 0, sizeof reply);
-    reply.result = PUBLISH_HOOK_NOT_ASKED;
+    reply.result = PUBLISH_HOOK_NO_ANSWER;
 
     size_t len = 0;
     char *request = build_request(hook, streamid, ip, &len);
@@ -218,7 +221,7 @@ int publish_hook_admits(const publish_hook_t *hook, const char *streamid, const 
     if (reply.result == PUBLISH_HOOK_OK) return 1;
     if (!may_log(&g_refused_window)) return 0;
 
-    if (reply.result == PUBLISH_HOOK_NOT_ASKED) {
+    if (reply.result == PUBLISH_HOOK_NO_ANSWER) {
         relay_logf("Publisher refused peer=%s:%d reason=hook_failed error=\"%s\" streamid=%s\n", ip,
                    port, reply.cause, streamid_or_empty(streamid));
     } else {
@@ -236,7 +239,7 @@ int publish_hook_allows_reconnect(const publish_hook_t *hook, const char *stream
     if (reply.result == PUBLISH_HOOK_FORBIDDEN) return 0;
     if (reply.result == PUBLISH_HOOK_OK || !may_log(&g_failed_window)) return 1;
 
-    if (reply.result == PUBLISH_HOOK_NOT_ASKED) {
+    if (reply.result == PUBLISH_HOOK_NO_ANSWER) {
         relay_logf("Publish hook failed, reconnecting anyway peer=%s:%d error=\"%s\" streamid=%s\n",
                    ip, port, reply.cause, streamid_or_empty(streamid));
     } else {

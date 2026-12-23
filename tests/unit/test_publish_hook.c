@@ -204,23 +204,23 @@ static void test_the_status_decides(void) {
         {"HTTP/1.1 302 Found\r\nLocation: /ok\r\n\r\n", PUBLISH_HOOK_OTHER_STATUS, 302},
         {"HTTP/1.1 401 Unauthorized\r\n\r\n", PUBLISH_HOOK_OTHER_STATUS, 401},
         {"HTTP/1.1 500 Oops\r\n\r\n", PUBLISH_HOOK_OTHER_STATUS, 500},
-        {"", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 20", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 200", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 2000 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 200OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1  200 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 +20 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/1.1 099 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"HTTP/2.0 200 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"SSH-2.0-OpenSSH_9.6 200 \r\n", PUBLISH_HOOK_NOT_ASKED, 0},
-        {"\r\nHTTP/1.1 200 OK\r\n\r\n", PUBLISH_HOOK_NOT_ASKED, 0},
+        {"", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 20", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 200", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 2000 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 200OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1  200 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 +20 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/1.1 099 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"HTTP/2.0 200 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"SSH-2.0-OpenSSH_9.6 200 \r\n", PUBLISH_HOOK_NO_ANSWER, 0},
+        {"\r\nHTTP/1.1 200 OK\r\n\r\n", PUBLISH_HOOK_NO_ANSWER, 0},
     };
     for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
         publish_hook_reply_t got = ask_replying(cases[i].reply);
         CHECK(got.result == cases[i].result);
         CHECK(got.status == cases[i].status);
-        CHECK((got.cause[0] != '\0') == (cases[i].result == PUBLISH_HOOK_NOT_ASKED));
+        CHECK((got.cause[0] != '\0') == (cases[i].result == PUBLISH_HOOK_NO_ANSWER));
         if (got.result != cases[i].result) printf("    reply was [%s]\n", cases[i].reply);
     }
 }
@@ -232,12 +232,12 @@ static void test_a_hook_that_is_down_fails_at_once(void) {
     long long start = now_ms();
     publish_hook_reply_t got = publish_hook_ask(&hook, "a", "10.0.1.20", 2000);
     CHECK(now_ms() - start < 500);
-    CHECK(got.result == PUBLISH_HOOK_NOT_ASKED);
+    CHECK(got.result == PUBLISH_HOOK_NO_ANSWER);
     CHECK(strstr(got.cause, "Connection refused") != NULL);
 }
 
 static void check_timed_out(publish_hook_reply_t got, long long took, int timeout_ms) {
-    CHECK(got.result == PUBLISH_HOOK_NOT_ASKED && got.status == 0);
+    CHECK(got.result == PUBLISH_HOOK_NO_ANSWER && got.status == 0);
     CHECK(strstr(got.cause, "timed out") != NULL);
     CHECK(took >= timeout_ms - 5);
     CHECK(took < timeout_ms + 300);
