@@ -118,6 +118,46 @@ stream whose input has been silent for 5 s. With 2 s the two add up to that limi
 stream. The session also reads its input between the question and the connect, which starts
 the 5 s again and lets a session that was closed meanwhile end without connecting.
 
+## Readers
+
+With a [`reader_port`](../2-usage/1-configuration.md#serving-readers) the publisher's session
+sends each packet to all readers of its stream, without waiting for any of them. Each reader has
+libsrt's send buffer as its queue, so a slow one loses its own packets and nobody else's.
+
+- **Waiting.** A reader stays up to 10 s without a publisher, both when it connects first and
+  when its publisher goes away. The next publisher of the stream, whether it reconnected or
+  [took over](#duplicate-publishers) a stale one, is served to the readers already there. The
+  10 s start when the publisher's session ends, not when it falls [silent](#silent-publishers).
+- **Too slow.** libsrt drops what has waited in a reader's send buffer for over a second (or
+  the reader's latency, if longer). A reader that loses packets that way without a pause for
+  10 s is closed. The buffer holds 8192 packets, more than a second of anything up to about
+  80 Mbit/s, so it runs out of room only for a reader that turned the dropping off
+  (`tlpktdrop=0`); that counts as losing packets too.
+- **Frozen.** A reader process that is stopped answers nothing, and libsrt drops the connection
+  after 5 s (`reason=disconnected`). One that runs but no longer reads first fills its own
+  receive buffer (8192 packets by default, about 9 s at 10 Mbit/s) and only then becomes too slow.
+- **Limit.** 512 readers in total, in a table of their own, so they never take a publisher's
+  place. One more is accepted and closed at once.
+
+```
+Reader joined peer=127.0.0.1:40112 publisher=yes streamid=camera1/main
+Reader closed peer=127.0.0.1:40112 reason=too_slow duration_ms=13040 packets_queued=7805 packets_dropped=7060 streamid=camera1/main
+Reader refused peer=127.0.0.1:40113 reason=limit streamid=camera1/main
+```
+
+- `publisher=no`: the reader is waiting.
+- `reason` of a closed reader: `disconnected` (it left, or was not heard from for 5 s),
+  `no_publisher` (the 10 s are over), `too_slow`, `send_failed` (with libsrt's `error`) or
+  `shutdown`. `packets_queued` were handed to libsrt; `packets_dropped` were lost to this reader,
+  read once a second, so the last second may be missing.
+- `reason` of a refused one: `limit` or `no_streamid`. A caller turned away in the handshake is a
+  [rejected handshake](#rejected-handshakes).
+- At most 100 lines of each of the three kinds per 10 s, then
+  `Reader closed: N more suppressed in the last 10 s (rate limit)`: enough for the 100 readers
+  of one stream to be named when they lose it together.
+
+The limits are checked twice a second, so a reader is closed up to a second or two after them.
+
 ## Silent publishers
 
 A publisher whose connection stays up but sends no packet for 10 s is closed
@@ -172,7 +212,8 @@ per second for 16 minutes, which loaded a small host enough to starve
 failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
 own lines are not capped: they come once per connection or per downstream retry.
 Callers that fail the handshake ([below](#rejected-handshakes)), publishers refused by
-the [publish hook](#publish-hook) and a hook that fails before a reconnect are the exceptions,
+the [publish hook](#publish-hook), a hook that fails before a reconnect and
+[readers](#readers) are the exceptions,
 and have their own limits.
 
 ## Refused SRT options

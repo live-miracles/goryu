@@ -40,8 +40,10 @@ name from before the rename to Goryu.
 | `passphrase` | SRT passphrase for the input, and for the output unless `output_passphrase` is set; 10 to 79 characters; `""` disables encryption |
 | `output_passphrase` | Optional. The passphrase for the downstream connection only: `""` for a downstream without encryption, or a different passphrase. Left out, the output uses `passphrase` |
 | `publish_hook` | Optional. An `http://` URL that Goryu asks about every new publisher, and again before a downstream reconnect; see [Publish hook](#publish-hook). `""` or left out: no check |
+| `reader_port` | Optional. Serve the streams to SRT readers on this UDP port of `127.0.0.1` instead of forwarding them; see [Serving readers](#serving-readers) |
 
-The first six fields are required, the three ports
+The first six fields are required, except that `reader_port` replaces `output_host` and
+`output_port`. The ports
 must be whole numbers from 1 to 65535, each passphrase must be empty or 10 to 79
 characters and `publish_hook` must be empty or an `http://` URL whose host resolves.
 Anything else makes
@@ -64,6 +66,41 @@ In this mode the input listener runs `transtype=live` with `latency=240` ms and
 group connections enabled, and the downstream connection is a caller with
 `transtype=live` and `latency=200` ms. The negotiated values are reported in the
 status API.
+
+## Serving readers
+
+One Goryu process either forwards every stream to a downstream or serves it to local
+readers. To serve, set `reader_port` and leave the output keys out:
+
+```json
+{
+  "input_host": "0.0.0.0",
+  "input_port": 10081,
+  "reader_port": 10008,
+  "status_port": 8081,
+  "passphrase": "secret-value"
+}
+```
+
+A reader is an SRT caller on this host whose streamid is that of the publisher it wants:
+
+```bash
+ffmpeg -i "srt://127.0.0.1:10008?mode=caller&transtype=live&streamid=camera1/main" ...
+```
+
+- It gets the stream from the moment it connects, and can connect before the publisher does.
+  How long it may wait, and what happens to a slow one, is in
+  [Reliability](../3-operations/1-reliability.md#readers).
+- The port is always bound to `127.0.0.1`, which is the only access control: readers use no
+  passphrase (one that sends a passphrase is refused), and the publish hook is not asked about
+  them. The publisher port takes no readers and the reader port no publishers.
+- A streamid is required on both sides. A reader without one is refused, and so is a publisher
+  (`Publisher refused ... reason=no_streamid`): there is no downstream URI to take one from,
+  and no reader could ask for its stream.
+- `reader_port` together with `output_host`, `output_port` or `output_passphrase`, neither of
+  the two modes, or a `reader_port` equal to `input_port` stops Goryu at startup with an error
+  that names the keys. The two-URI command line only forwards.
+- The latency is libsrt's 120 ms, or more if the reader asks for more.
 
 ## Streamid routing
 

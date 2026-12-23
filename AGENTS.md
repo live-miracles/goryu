@@ -30,7 +30,7 @@ Bunryu is a consumer you cannot see from this repo, so these are interfaces:
   leg disappears from `legs[]`). Adding a field is safe; anything else is a
   breaking change ([ADR 0003](docs/adr/0003-bunryu-compatibility-contract.md)).
 - **The `goryu.json` keys** (six required, and the optional `output_passphrase` and
-  `publish_hook`) and the two-URI command line.
+  `publish_hook`; `reader_port` replaces the output keys) and the two-URI command line.
 
 ## Highest priority: stability and reliability
 
@@ -40,8 +40,10 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
 - One bad stream must not affect another or crash the process. A session failure
   ends that session, not the relay.
 - Every retry, wait and buffer is bounded (backoff caps at 16 s, the takeover
-  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect, the session table has 256 entries). Don't add an unbounded loop,
-  a tight retry or a growing allocation; no tight polling.
+  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect,
+  the session table has 256 entries, the reader table 512, and a reader may wait or be too
+  slow for 10 s). Don't add an unbounded loop, a tight retry or a growing allocation; no tight
+  polling.
 - The status thread never calls libsrt; session threads sample and the status
   thread copies ([ADR 0002](docs/adr/0002-status-thread-never-calls-libsrt.md)).
 - The status port stays bound to `127.0.0.1`. It reports encoder addresses and has no
@@ -71,6 +73,8 @@ each header have the detail. Where to start:
 
 - **A session's life:** `session.c` (the order), `input.c` (publisher), `output.c`
   (downstream, retry), `publish_hook.c`, `tracker.c` (slots, streamid claim, takeover, release).
+- **Readers (serve mode):** `readers.c` (the table, the limits, the locks in its header),
+  `reader_server.c` (libsrt, the reader thread).
 - **Status API:** `stats.c` (reads libsrt) → `telemetry.c` (the rules) → `stream_state.c` →
   `status_json.c` → `status_api.c`.
 - **Startup and shutdown:** `goryu.c`, `relay_options.c`, `relay_config.c`.
@@ -78,8 +82,9 @@ each header have the detail. Where to start:
 
 Not visible from the files themselves:
 
-- `input.c` and `output.c` never call libsrt; `srt_input.c` and `srt_output.c` do, behind a
-  transport the unit tests script. `tests/unit/fake/srt/srt.h` stands in for libsrt there.
+- `input.c`, `output.c` and `readers.c` never call libsrt (`srt_close` aside); `srt_input.c`,
+  `srt_output.c` and `reader_server.c` do, behind a transport the unit tests script.
+  `tests/unit/fake/srt/srt.h` stands in for libsrt there.
 - The shutdown order is written in one place, `shutdown_relay` in `goryu.c`.
 - `now_ms` (monotonic) is for every decision, `wall_ms` only for status timestamps.
 - The exact libsrt source is in the build image, so read it there and not from GitHub:

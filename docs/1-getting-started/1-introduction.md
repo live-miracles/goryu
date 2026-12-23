@@ -67,6 +67,8 @@ the SRS it forwards to shares the one passphrase, and Bunryu's installer rewrite
 |---|---:|
 | Session table entries | 256 |
 | Listen backlog | 64 |
+| [Readers](../3-operations/1-reliability.md#readers), over all streams (serve mode) | 512 |
+| Time a reader may wait for a publisher, and time it may be too slow | 10 s each |
 | Time a connected publisher may send nothing before it is closed | 10 s |
 | Time a status API client gets to send its request, and again to take the reply | 2 s each |
 | Time the [publish hook](../2-usage/1-configuration.md#publish-hook) gets to answer about a new publisher, connection included | 2 s |
