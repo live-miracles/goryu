@@ -217,7 +217,11 @@ log_has() { grep -q -- "$1" "$2"; }
 log_has_rejection() { grep -E -q -- "Rejected handshake peer=127\\.0\\.0\\.[12]:[0-9]+ $1 $2\$" "$3"; }
 log_lacks() { ! grep -q -- "$1" "$2"; }
 # The time of the first line that matches, in ms.
-log_time_ms() { date -d "$(grep -m1 -- "$1" "$2" | sed 's/^\[\([^]]*\)\].*/\1/')" +%s%3N; }
+# Milliseconds from %N, not %3N: uutils' date does not pad that one, so .039 reads as 390.
+log_time_ms() {
+    local ns; ns="$(date -d "$(grep -m1 -- "$1" "$2" | sed 's/^\[\([^]]*\)\].*/\1/')" +%s%N)"
+    echo $((ns / 1000000))
+}
 # log_gap_at_most <ms> <first pattern> <second pattern> <log>
 log_gap_at_most() {
     local gap=$(($(log_time_ms "$3" "$4") - $(log_time_ms "$2" "$4")))
