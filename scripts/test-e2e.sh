@@ -1013,11 +1013,106 @@ scenario_hook_shutdown() {
     check "and exits with status 0" test "$rc" -eq 0
 }
 
+# The hook is asked again before a downstream reconnect, so a key revoked while its stream
+# is up ends the session once the downstream drops the stream, and not before.
+hook_revokes_a_live_stream() { # hook_revokes_a_live_stream <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/live
+    check "a stream is up" wait_for 10 active_and_connected demo/live
+    hook_answers 403
+    check "it keeps flowing after the key is revoked" forwarding demo/live
+    sleep 3
+    check "and still does later" forwarding demo/live
+    check "nobody asked while it was connected" hook_requests_are 1
+
+    kill "$SINK_PID"; wait "$SINK_PID" 2>/dev/null
+    check "the session ends once the downstream drops the stream" wait_for 15 log_has \
+        "Connection closed .*streamid=demo/live reason=hook_refused" "$WORK/g.log"
+    check "the publisher is disconnected" exited_within "$PUB_PID" 10
+    check "the stream is gone" no_stream demo/live
+    check "the hook was asked once more" hook_requests_are 2
+    check "and no reconnect was tried" log_lacks "srt_connect failed" "$WORK/g.log"
+}
+hook_requests_are() { [[ "$(wc -l <"$WORK/hook.log")" -eq "$1" ]]; }
+scenario_hook_revoked() { ports 36; hook_revokes_a_live_stream plain; }
+scenario_bonded_hook_revoked() { ports 37; hook_revokes_a_live_stream bonded; }
+
+# A broken hook must not end a live stream, which is the opposite of its effect on a new one.
+hook_down_reconnects() { # hook_down_reconnects <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_sink
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_kind "$1" demo/live
+    check "a stream is up" wait_for 10 active_and_connected demo/live
+    kill "$HOOK_PID"; wait "$HOOK_PID" 2>/dev/null
+    kill "$SINK_PID"; wait "$SINK_PID" 2>/dev/null
+    check "the downstream's loss is noticed" wait_for 10 log_has "Output send retry streamid=demo/live" "$WORK/g.log"
+    start_sink
+    check "the stream recovers with the hook down" wait_for 25 active_and_connected demo/live
+    check "bytes keep growing" forwarding demo/live
+    check "the failed question is logged with its cause" log_has \
+        'Publish hook failed, reconnecting anyway peer=127.0.0.1:[0-9]* error="connect: Connection refused" streamid=demo/live$' "$WORK/g.log"
+    check "the publisher never left" kill -0 "$PUB_PID"
+    check "and its session is the same one" log_lacks "Connection closed" "$WORK/g.log"
+    check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
+}
+scenario_hook_down_reconnect() { ports 38; hook_down_reconnects plain; }
+scenario_bonded_hook_down_reconnect() { ports 39; hook_down_reconnects bonded; }
+
+# The session does not read its input while it asks (1 s) or connects (3 s). A duplicate that
+# waits through both must not find the stream stale. It has to begin its 5 s wait just after
+# the stall begins, or it is rejected before a stall that is too long would show, so the
+# hook hangs for the running session's question only.
+hook_stall_is_not_stale() { # hook_stall_is_not_stale <plain|bonded>
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_goryu "$WORK/c.json" "$WORK/g.log" # and no downstream: a connect takes its 3 s
+    start_kind "$1" demo/key
+    local holder="$PUB_PID"
+    check "the downstream is retried" wait_for 20 log_has "retry_ms=2000" "$WORK/g.log"
+    hook_answers hang
+    check "the hook hangs before the next reconnect" wait_for 5 log_has "answer=hang" "$WORK/hook.log"
+    hook_answers 200
+    start_kind "$1" demo/key
+    check "a duplicate waits and is rejected" wait_for 12 log_has "Duplicate publisher rejected for active streamid=demo/key" "$WORK/g.log"
+    check "the running session's question timed out" log_has \
+        'Publish hook failed, reconnecting anyway .* error="timed out waiting for the reply" streamid=demo/key$' "$WORK/g.log"
+    check "and its connect timed out while the duplicate waited" log_has "retry_ms=4000" "$WORK/g.log"
+    check "the flowing stream was not taken over" log_lacks takeover "$WORK/g.log"
+    check "its publisher is still connected" kill -0 "$holder"
+    check "and active" active demo/key
+}
+scenario_hook_stall() { ports 40; hook_stall_is_not_stale plain; }
+scenario_bonded_hook_stall() { ports 41; hook_stall_is_not_stale bonded; }
+
+# Shutdown while a running session asks: it must not go on to a 3 s connect afterwards.
+scenario_hook_reconnect_shutdown() {
+    ports 42
+    write_hook_config "$WORK/c.json"
+    start_hook 200
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_pub demo/key
+    check "the first connect fails" wait_for 10 log_has "retry_ms=1000" "$WORK/g.log"
+    hook_answers hang
+    check "a request before the reconnect is pending" wait_for 5 log_has "answer=hang" "$WORK/hook.log"
+    local t0 t1
+    t0="$(date +%s%3N)"
+    kill -TERM "$GPID"
+    check "SIGTERM exits" exited_within "$GPID" 6
+    t1="$(date +%s%3N)"
+    check "without a connect after the answer (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
+}
+
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
-    bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover)
+    bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
+    hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall)
 SELECTED=("${@:-${ALL[@]}}")
 
 for name in "${SELECTED[@]}"; do

@@ -31,6 +31,14 @@ typedef struct output_transport {
     int (*send)(SRTSOCKET sock, const char *buf, int len, char *reason, size_t reason_sz);
 } output_transport_t;
 
+/* Who may refuse a reconnect: the publish hook, behind this so output.c knows no HTTP and
+ * the unit tests script it. */
+typedef struct output_permission {
+    /* 0 when the publisher may no longer use its streamid, else 1. Blocks, bounded. */
+    int (*may_reconnect)(const void *ctx, const char *streamid, const char *ip, int port);
+    const void *ctx;
+} output_permission_t;
+
 /* One session's connection to the downstream, from its first connect to its end. It
  * connects when asked, keeps the tracker (which closes it on takeover or shutdown) and
  * the stream's telemetry in step, and backs off after every failed connect or send
@@ -38,14 +46,21 @@ typedef struct output_transport {
 typedef struct output {
     const output_transport_t *transport;
     const output_target_t *target;
+    const output_permission_t *permission; /* NULL: nobody to ask */
     int slot;
     char streamid[1024];
     char peer_ip[INET6_ADDRSTRLEN]; /* the input's peer, for messages */
     int peer_port;
     SRTSOCKET sock; /* SRT_INVALID_SOCK while the connection is down */
     int closed;     /* output_close() was called: it never connects again */
+    int permitted;  /* the next attempt needs no asking */
     retry_state_t retry;
 } output_t;
+
+typedef enum output_service_result {
+    OUTPUT_SERVED,
+    OUTPUT_REFUSED, /* a reconnect was not permitted: the session must end */
+} output_service_result_t;
 
 typedef enum output_send_result {
     OUTPUT_SENT,
@@ -54,12 +69,17 @@ typedef enum output_send_result {
 } output_send_result_t;
 
 void output_init(output_t *o, const output_transport_t *transport, const output_target_t *target,
-                 int slot, const char *streamid, const char *peer_ip, int peer_port);
+                 const output_permission_t *permission, int slot, const char *streamid,
+                 const char *peer_ip, int peer_port);
 
 /* Call it from the session's loop, at least once a second. Connects if the connection is
  * down and its retry is due (a failure is logged, counted and scheduled), and clears
- * the failure count once the connection has stayed up for OUTPUT_HEALTHY_MS. */
-void output_service(output_t *o);
+ * the failure count once the connection has stayed up for OUTPUT_HEALTHY_MS.
+ *
+ * With a permission, every attempt after the session's first is asked about once, when it
+ * is due, and made on the next call. Asking and connecting both block, so the session gets
+ * to receive and to see that it was closed in between. */
+output_service_result_t output_service(output_t *o);
 
 output_send_result_t output_send(output_t *o, const char *buf, int len);
 

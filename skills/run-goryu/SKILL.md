@@ -100,6 +100,10 @@ look for when you run one by hand. Compare against
   hook`) with `200`, `403` or `hang` in that file. Anything but `200`, or no server at all,
   logs `Publisher refused ... reason=hook_refused|hook_failed` and disconnects the encoder
   within 2 s, while a running stream keeps flowing. The path and query never show in the log.
+  Before a downstream reconnect it is asked again: with a stream up, put `403` in the file and
+  stop the downstream, and the log shows `Connection closed ... reason=hook_refused`. With
+  `500`, `hang` or no hook server instead, it shows `Publish hook failed, reconnecting anyway`
+  and the stream recovers when the downstream is back.
 - **Passphrase**: set the same `passphrase` (10 to 79 characters) in `goryu.json`,
   on the encoder and on the downstream listener. The downstream can differ: add
   `"output_passphrase": ""` (downstream not encrypted) or another passphrase, and give

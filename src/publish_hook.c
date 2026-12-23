@@ -176,19 +176,39 @@ publish_hook_reply_t publish_hook_ask(const publish_hook_t *hook, const char *st
     return reply;
 }
 
+/* Each kind of line has its own window, so a burst of one cannot hide the other. */
 static pthread_mutex_t g_window_mu = PTHREAD_MUTEX_INITIALIZER;
-static rate_window_t g_window;
+static rate_window_t g_refused_window;
+static rate_window_t g_failed_window;
 
-void publish_hook_log_tick(void) {
+static void log_suppressed(rate_window_t *window, const char *what) {
     pthread_mutex_lock(&g_window_mu);
     long long suppressed =
-        rate_window_take_suppressed(&g_window, now_ms(), PUBLISH_HOOK_LOG_WINDOW_MS);
+        rate_window_take_suppressed(window, now_ms(), PUBLISH_HOOK_LOG_WINDOW_MS);
     pthread_mutex_unlock(&g_window_mu);
     if (suppressed > 0) {
-        relay_logf("Publisher refused: %lld more suppressed in the last %d s (rate limit)\n",
-                   suppressed, PUBLISH_HOOK_LOG_WINDOW_MS / 1000);
+        relay_logf("%s: %lld more suppressed in the last %d s (rate limit)\n", what, suppressed,
+                   PUBLISH_HOOK_LOG_WINDOW_MS / 1000);
     }
 }
+
+void publish_hook_log_tick(void) {
+    log_suppressed(&g_refused_window, "Publisher refused");
+    log_suppressed(&g_failed_window, "Publish hook failed");
+}
+
+/* Whether one more line fits the window. */
+static int may_log(rate_window_t *window) {
+    publish_hook_log_tick();
+    pthread_mutex_lock(&g_window_mu);
+    int emit = rate_window_allow(window, now_ms(), PUBLISH_HOOK_LOG_MAX_PER_WINDOW,
+                                 PUBLISH_HOOK_LOG_WINDOW_MS);
+    pthread_mutex_unlock(&g_window_mu);
+    return emit;
+}
+
+/* In every line the streamid is last: it is the caller's text and could look like another
+ * field. */
 
 int publish_hook_admits(const publish_hook_t *hook, const char *streamid, const char *ip,
                         int port) {
@@ -196,15 +216,8 @@ int publish_hook_admits(const publish_hook_t *hook, const char *streamid, const 
     publish_hook_reply_t reply =
         publish_hook_ask(hook, streamid, ip, PUBLISH_HOOK_NEW_PUBLISHER_TIMEOUT_MS);
     if (reply.result == PUBLISH_HOOK_OK) return 1;
+    if (!may_log(&g_refused_window)) return 0;
 
-    publish_hook_log_tick();
-    pthread_mutex_lock(&g_window_mu);
-    int emit = rate_window_allow(&g_window, now_ms(), PUBLISH_HOOK_LOG_MAX_PER_WINDOW,
-                                 PUBLISH_HOOK_LOG_WINDOW_MS);
-    pthread_mutex_unlock(&g_window_mu);
-    if (!emit) return 0;
-
-    /* The streamid is last: it is the caller's text and could look like another field. */
     if (reply.result == PUBLISH_HOOK_NOT_ASKED) {
         relay_logf("Publisher refused peer=%s:%d reason=hook_failed error=\"%s\" streamid=%s\n", ip,
                    port, reply.cause, streamid_or_empty(streamid));
@@ -213,4 +226,22 @@ int publish_hook_admits(const publish_hook_t *hook, const char *streamid, const 
                    port, reply.status, streamid_or_empty(streamid));
     }
     return 0;
+}
+
+int publish_hook_allows_reconnect(const publish_hook_t *hook, const char *streamid, const char *ip,
+                                  int port) {
+    if (!hook->enabled) return 1;
+    publish_hook_reply_t reply =
+        publish_hook_ask(hook, streamid, ip, PUBLISH_HOOK_RECONNECT_TIMEOUT_MS);
+    if (reply.result == PUBLISH_HOOK_FORBIDDEN) return 0;
+    if (reply.result == PUBLISH_HOOK_OK || !may_log(&g_failed_window)) return 1;
+
+    if (reply.result == PUBLISH_HOOK_NOT_ASKED) {
+        relay_logf("Publish hook failed, reconnecting anyway peer=%s:%d error=\"%s\" streamid=%s\n",
+                   ip, port, reply.cause, streamid_or_empty(streamid));
+    } else {
+        relay_logf("Publish hook failed, reconnecting anyway peer=%s:%d status=%d streamid=%s\n",
+                   ip, port, reply.status, streamid_or_empty(streamid));
+    }
+    return 1;
 }

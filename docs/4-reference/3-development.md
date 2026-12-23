@@ -37,7 +37,7 @@ a `streamStates` field and the pid of the process it started.
   duplicate wait, takeover and release against a fake clock and a recorded `srt_close`,
   built with a stand-in `srt/srt.h` from `tests/unit/fake/`), a session's connection to
   its publisher (the input: the streamid and its fallback, how a receive failure is
-  told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule and the healthy period
+  told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule, the question before a reconnect and the healthy period
   over a scripted transport and the same fake clock), the command line (every
   way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), and the log line (control characters replaced, a long line cut). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
   under AddressSanitizer and UndefinedBehaviorSanitizer. A new check
@@ -45,7 +45,7 @@ a `streamStates` field and the pid of the process it started.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
   work dir, so a running relay is not touched. They need `ffmpeg` with SRT, `curl`,
-  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about six minutes.
+  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about eight minutes.
   A scenario with a failed check prints the relay's last 40 log lines, the tails of the
   publisher, downstream sink and bonded caller logs, and the status
   API response, because the work dir is gone once CI ends. The status response is also
@@ -54,6 +54,8 @@ a `streamStates` field and the pid of the process it started.
   downstream_drops duplicate takeover two_streams passphrase sigterm shutdown_silent churn bonded
   bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_shutdown
   hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
+  hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked
+  bonded_hook_down_reconnect bonded_hook_stall
   bonded_abrupt_end unknown_key status_idle_client long_output_streamid status_small_stack`.
 - **Config and status edge cases.** `bad_config` refuses malformed files (a duplicate key,
   a nested object, text after the object, a missing comma) and `unknown_key` checks that a
@@ -87,7 +89,10 @@ a `streamStates` field and the pid of the process it started.
   and answers with the status in a file, or never (`hang`), so a scenario changes the
   answer while the relay runs. The `*hook*` scenarios cover plain and bonded publishers,
   a hook that is down or hangs beside a live stream, a refused publisher on a stale
-  stream, and SIGTERM with a request pending. To check that a refused publisher causes no
+  stream, SIGTERM with a request pending, a key revoked while its stream is up, a downstream
+  restart with the hook down, and a duplicate that waits while the hook hangs and the
+  downstream does not answer (`*hook_stall`: it starts just after the stall does, or its 5 s
+  would end before a stall that is too long showed). To check that a refused publisher causes no
   downstream connection they use the closing sink, which logs every connection.
 - **Docker packaging** (`scripts/test-docker.sh`) builds `docker/Dockerfile`, which
   installs a published release, and checks the version, that it does not run as root,

@@ -77,7 +77,7 @@ _Avoid_: hijack, failover
 A caller libsrt turned away during the handshake, before Goryu is handed a connection (a wrong or missing passphrase), so it never becomes a session. Goryu writes one log line for it with the caller's address; see [ADR 0018](docs/adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md). Not a rejected duplicate publisher, which completes the handshake and is closed afterwards.
 
 **Publish hook**:
-The operator's HTTP endpoint that Goryu asks whether a publisher may use a streamid, before the publisher claims it. Many downstream servers have one of their own (such as SRS's `on_publish`); that one is always "the downstream's publish hook".
+The operator's HTTP endpoint that Goryu asks whether a publisher may use a streamid, before the publisher claims it and again before a running session reconnects its downstream. Many downstream servers have one of their own (such as SRS's `on_publish`); that one is always "the downstream's publish hook".
 _Avoid_: auth hook, webhook, callback
 
 **Refused publisher**:

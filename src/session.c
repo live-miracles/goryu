@@ -44,6 +44,11 @@ typedef struct session {
     output_t output; /* the connection to the downstream */
 } session_t;
 
+/* The publish hook as an output's permission; ctx is the publish_hook_t. */
+static int hook_may_reconnect(const void *ctx, const char *streamid, const char *ip, int port) {
+    return publish_hook_allows_reconnect(ctx, streamid, ip, port);
+}
+
 /* ---- the session ---- */
 
 static void *session_main(void *arg) {
@@ -85,13 +90,17 @@ static void *session_main(void *arg) {
     }
 
     set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);
-    output_init(&s.output, &srt_output_transport, s.target, s.slot, s.input.streamid, s.peer_ip,
-                s.peer_port);
+    const output_permission_t permission = {.may_reconnect = hook_may_reconnect, .ctx = hook};
+    output_init(&s.output, &srt_output_transport, s.target, hook->enabled ? &permission : NULL,
+                s.slot, s.input.streamid, s.peer_ip, s.peer_port);
     output_service(&s.output);
 
     char buf[CHUNK];
     while (relay_running() && input_connected(&s.input)) {
-        output_service(&s.output);
+        if (output_service(&s.output) == OUTPUT_REFUSED) {
+            close_reason = "hook_refused";
+            break;
+        }
 
         int len = 0;
         input_result_t got = input_recv(&s.input, buf, CHUNK, &len);

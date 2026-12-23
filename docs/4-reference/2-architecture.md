@@ -24,7 +24,7 @@ small modules listed [below](#modules). It has three kinds of thread.
 | `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, connect the output, the read/send loop, release) |
 | `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid (the connection's, else the downstream URI's), bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
-| `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, under one deadline for connect, send and reply, and logs a refusal. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
+| `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, and whether a running session may reconnect, under one deadline for connect, send and reply, and logs a refusal or a failure. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
 | `tracker.c` | A session's place in the relay: its slot, its sockets (so one thread can close another's and the sampler never reads a closed socket), the streamid it holds, the duplicate-publisher wait and takeover, and the one release every session ends with |
 | `stream_state.c` | The shared, mutex-protected telemetry per stream, at the session's slot (begun and ended by the tracker); the process-level `lastError` |
 | `stats.c` | The libsrt side of telemetry: reads a session's counters into a plain sample and applies no rule |
@@ -74,6 +74,11 @@ Each session reads from the group socket and writes to its own downstream
 connection. If the downstream is unreachable or rejects the publish, the session
 retries with backoff in the background without dropping the encoder's input
 connection; see [Reliability](../3-operations/1-reliability.md#downstream-retry).
+
+With a publish hook, `output_service` asks before every attempt but the first, through an
+`output_permission_t` that hides the hook from it. It asks on one turn of the session's loop
+and connects on the next, so the session receives, and notices that it was closed, between
+the two blocking calls.
 
 ## Stats collection
 

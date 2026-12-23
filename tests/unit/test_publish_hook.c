@@ -369,6 +369,80 @@ static void test_refusals_are_rate_limited_and_counted(void) {
     CHECK_STR(g_log, "");
 }
 
+/* ---- a running session about to reconnect ---- */
+
+static int may_reconnect(const char *reply) {
+    server_t s;
+    publish_hook_t hook = start_server(&s, reply, 0);
+    int ok = publish_hook_allows_reconnect(&hook, "camera1/main", "10.0.1.20", 5000);
+    stop_server(&s);
+    return ok;
+}
+
+static void test_only_a_403_refuses_a_reconnect(void) {
+    g_log[0] = '\0';
+    CHECK(may_reconnect("HTTP/1.1 403 Forbidden\r\n\r\n") == 0);
+    CHECK(may_reconnect("HTTP/1.1 200 OK\r\n\r\n") == 1);
+    CHECK_STR(g_log, "");
+
+    CHECK(may_reconnect("HTTP/1.1 404 Not Found\r\n\r\n") == 1);
+    CHECK_STR(g_log, "Publish hook failed, reconnecting anyway peer=10.0.1.20:5000 status=404 "
+                     "streamid=camera1/main\n");
+    g_log[0] = '\0';
+    CHECK(may_reconnect("HTTP/1.1 500 Oops\r\n\r\n") == 1);
+    CHECK(strstr(g_log, " status=500 ") != NULL);
+    g_log[0] = '\0';
+    CHECK(may_reconnect("nonsense that is not HTTP") == 1);
+    CHECK_STR(g_log, "Publish hook failed, reconnecting anyway peer=10.0.1.20:5000 "
+                     "error=\"the reply is not HTTP/1.x\" streamid=camera1/main\n");
+}
+
+static void test_a_reconnect_waits_one_second_at_most(void) {
+    g_log[0] = '\0';
+    long long start = now_ms();
+    CHECK(may_reconnect(NULL) == 1); /* never answers */
+    long long took = now_ms() - start;
+    CHECK(took >= 995 && took < 1300);
+    CHECK(strstr(g_log, "error=\"timed out waiting for the reply\"") != NULL);
+}
+
+static void test_a_reconnect_without_a_hook_asks_nobody(void) {
+    int port;
+    int srv = listen_on_loopback(4, &port);
+    publish_hook_t hook = hook_at(port);
+    hook.enabled = 0;
+    CHECK(publish_hook_allows_reconnect(&hook, "camera1/main", "10.0.1.20", 5000) == 1);
+    struct pollfd pfd = {.fd = srv, .events = POLLIN};
+    CHECK(poll(&pfd, 1, 100) == 0);
+    close(srv);
+}
+
+static void test_failures_before_a_reconnect_have_their_own_limit(void) {
+    int port;
+    close(listen_on_loopback(1, &port));
+    publish_hook_t hook = hook_at(port);
+    g_clock_skew_ms += PUBLISH_HOOK_LOG_WINDOW_MS; /* a fresh window */
+    publish_hook_log_tick();
+    g_log[0] = '\0';
+    for (int i = 0; i < PUBLISH_HOOK_LOG_MAX_PER_WINDOW + 3; ++i)
+        CHECK(publish_hook_allows_reconnect(&hook, "", "10.0.1.20", 5000) == 1);
+    int lines = 0;
+    for (const char *p = g_log; (p = strstr(p, "Publish hook failed, ")); ++p)
+        ++lines;
+    CHECK(lines == PUBLISH_HOOK_LOG_MAX_PER_WINDOW);
+    CHECK(strstr(g_log, "error=\"connect: Connection refused\" streamid=(empty)\n") != NULL);
+    CHECK(strstr(g_log, "sekret") == NULL && strstr(g_log, "/publish") == NULL);
+
+    /* a refused publisher is still logged */
+    CHECK(publish_hook_admits(&hook, "a", "10.0.1.20", 5000) == 0);
+    CHECK(strstr(g_log, "Publisher refused peer=") != NULL);
+
+    g_log[0] = '\0';
+    g_clock_skew_ms += PUBLISH_HOOK_LOG_WINDOW_MS;
+    publish_hook_log_tick();
+    CHECK_STR(g_log, "Publish hook failed: 3 more suppressed in the last 30 s (rate limit)\n");
+}
+
 int main(void) {
     test_the_request();
     test_the_streamid_is_escaped_and_not_interpreted();
@@ -380,5 +454,9 @@ int main(void) {
     test_without_a_hook_everyone_is_admitted_and_nothing_is_asked();
     test_only_a_200_admits_a_new_publisher();
     test_refusals_are_rate_limited_and_counted();
+    test_only_a_403_refuses_a_reconnect();
+    test_a_reconnect_waits_one_second_at_most();
+    test_a_reconnect_without_a_hook_asks_nobody();
+    test_failures_before_a_reconnect_have_their_own_limit();
     TEST_SUMMARY("publish_hook");
 }

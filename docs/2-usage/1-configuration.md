@@ -39,7 +39,7 @@ name from before the rename to Goryu.
 | `status_port` | TCP port of the [status API](../4-reference/1-status-api.md), bound to `127.0.0.1` only |
 | `passphrase` | SRT passphrase for the input, and for the output unless `output_passphrase` is set; 10 to 79 characters; `""` disables encryption |
 | `output_passphrase` | Optional. The passphrase for the downstream connection only: `""` for a downstream without encryption, or a different passphrase. Left out, the output uses `passphrase` |
-| `publish_hook` | Optional. An `http://` URL that Goryu asks about every new publisher; see [Publish hook](#publish-hook). `""` or left out: no check |
+| `publish_hook` | Optional. An `http://` URL that Goryu asks about every new publisher, and again before a downstream reconnect; see [Publish hook](#publish-hook). `""` or left out: no check |
 
 The first six fields are required, the three ports
 must be whole numbers from 1 to 65535, each passphrase must be empty or 10 to 79
@@ -103,15 +103,21 @@ Content-Type: application/json
 - `ip` is the publisher's address; for a bonded publisher, that of the leg that
   connected first.
 
-| Reply | New publisher |
-|---|---|
-| `200` | allowed |
-| any other status, a reply that is not HTTP, no connection, or no reply within 2 s | refused: disconnected, with a [log line](../3-operations/1-reliability.md#publish-hook) |
+Goryu asks again, with the same request, before each time it **reconnects** a running stream
+to the downstream:
+
+| Reply | New publisher | Running stream, before a reconnect |
+|---|---|---|
+| `200` | allowed | reconnects |
+| `403` | refused: disconnected, with a [log line](../3-operations/1-reliability.md#publish-hook) | ends: the publisher is disconnected |
+| any other status, a reply that is not HTTP, no connection, or no reply in time (2 s for a new publisher, 1 s before a reconnect) | refused in the same way | reconnects, with a [log line](../3-operations/1-reliability.md#before-a-reconnect) |
 
 - **Only the status counts.** The body is ignored, so a hook in the style of SRS that
   replies `200` with `{"code": 403}` **allows** the publisher. Reply `403` to refuse.
-- Each publisher is asked about once, when it connects. A later change of mind does not
-  end a stream that is running.
+- **Revoking a key does not end a healthy stream.** Nothing is asked while the downstream is
+  connected. Once the downstream drops the stream, a `403` ends it instead of Goryu retrying.
+- Use `403` for a refusal and nothing else: any other status refuses a new publisher too, but
+  lets a running stream go on.
 - The hook must be running for anyone to start publishing. See
   [Reliability](../3-operations/1-reliability.md#publish-hook) for what happens when it is not.
 - The URL is `http://host[:port][/path][?query]`; the port defaults to 80. There is no

@@ -40,7 +40,7 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
 - One bad stream must not affect another or crash the process. A session failure
   ends that session, not the relay.
 - Every retry, wait and buffer is bounded (backoff caps at 16 s, the takeover
-  wait is 5 s, a status client and the publish hook get 2 s, the session table has 256 entries). Don't add an unbounded loop,
+  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect, the session table has 256 entries). Don't add an unbounded loop,
   a tight retry or a growing allocation; no tight polling.
 - The status thread never calls libsrt; session threads sample and the status
   thread copies ([ADR 0002](docs/adr/0002-status-thread-never-calls-libsrt.md)).
@@ -96,11 +96,14 @@ Navigation only; correct an entry when a change makes it stale.
   send, the healthy period, and the tracker and stream telemetry kept in step. It
   reaches libsrt only through an `output_transport_t`; `src/srt_output.c` is the libsrt
   one (socket options, connect, reject reason, send). Unit-tested with a scripted
-  transport and a fake clock.
+  transport and a fake clock. An `output_permission_t` (the publish hook, wired in `session.c`;
+  scripted in the tests) is asked before every attempt but the first, one call before the
+  connect, and can refuse it (`OUTPUT_REFUSED`), which ends the session.
 - `src/publish_hook.c` - the operator's publish hook: `publish_hook_ask` (one HTTP request
   under one deadline the caller gives; the result separates 200, 403, any other status and
   "could not be asked") and `publish_hook_admits`, the rule for a new publisher with its
-  rate-limited refusal line ([ADR 0020](docs/adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)).
+  rate-limited refusal line, and `publish_hook_allows_reconnect`, the opposite rule for a
+  running session: only a 403 refuses ([ADR 0020](docs/adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)).
   Unit-tested against a TCP server on loopback.
 - `src/tracker.c` - a session's place in the relay (slot table, `tracker_*`): its
   sockets (how one thread closes another's, how shutdown waits for all of them), the
