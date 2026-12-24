@@ -477,9 +477,9 @@ start_faulty_goryu() {
     check "the relay starts" wait_for 5 status
 }
 
-# A caller that leaves while it is queued: nothing is left to accept, and the accept loop
-# must not wait for the next caller. It sends nothing, because libsrt keeps a caller queued
-# until what it sent has been read.
+# A caller that leaves while it is queued. One that sent nothing leaves nothing to accept, and
+# the accept loop must not wait for the next caller. One that sent something is still accepted,
+# because libsrt keeps it queued while that is unread, but it is no publisher any more.
 accept_departed() { # accept_departed <plain|bonded>
     local type=broadcast
     [[ "$1" == bonded ]] || type=plain
@@ -491,6 +491,13 @@ accept_departed() { # accept_departed <plain|bonded>
     check "its session does not spin" stays_calm "$GPID"
     kill -TERM "$PUB_PID"
     check "its session ends" wait_for 15 no_stream demo/key
+    start_numbered "$1" demo/sent 100 --hold 0.3
+    check "one that sent something and left is logged as that" wait_for 15 log_has \
+        "Publisher left before it was accepted peer=127\\.0\\.0\\.[12]:[0-9]*\$" "$WORK/g.log"
+    sleep 1
+    check "it never became a session" log_lacks "streamid=demo/sent" "$WORK/g.log"
+    check "nor an error" log_lacks "rejected" "$WORK/g.log"
+    check "nor the relay's last error" status_has '.lastError == null'
     check "another caller connects and leaves at once" env LD_LIBRARY_PATH="$LIB_DIR" \
         timeout 3 "$BONDED" --port "$IN" --streamid demo/gone --type "$type" --locals 127.0.0.1 </dev/null
     sleep 5
@@ -523,6 +530,18 @@ serve_accept_errors() { # serve_accept_errors <fault> <the call that fails>
     check "nor flood the log" log_lines_at_most 3 "reader port: $2: " "$WORK/g.log"
     kill -TERM "$GPID"
     check "SIGTERM ends the relay" exited_within "$GPID" 6
+}
+scenario_serve_accept_departed() {
+    ports 77
+    start_faulty_goryu late write_serve_config
+    start_readers one demo/key --seconds 1
+    check "the reader has left" exited_within "$READER_PID" 3
+    sleep 5
+    check "it is no error" log_lacks "reader port: " "$WORK/g.log"
+    check "nor the relay's last error" status_has '.lastError == null'
+    check "it is not listed" readers_listed 0
+    kill -TERM "$GPID"
+    check "SIGTERM ends the relay with no further reader" exited_within "$GPID" 6
 }
 scenario_serve_accept_fails() { ports 74; serve_accept_errors fail srt_accept; }
 scenario_serve_accept_poll_fails() { ports 75; serve_accept_errors poll srt_epoll_uwait; }
@@ -1963,7 +1982,7 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
-    status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_fails serve_accept_poll_fails
+    status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_departed serve_accept_fails serve_accept_poll_fails
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
