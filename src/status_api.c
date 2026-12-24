@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,8 @@ static log_limit_t g_accept_log =
 static int g_status_port = 8081;
 static long long g_started_at_ms = 0;
 static int g_serving = 0;
+static pthread_t g_thread;
+static int g_started = 0;
 
 /* No real request comes near it; the end of a longer one is left unread. */
 #define STATUS_REQUEST_MAX 65536
@@ -198,9 +201,17 @@ static void *status_http_main(void *arg) {
     return NULL;
 }
 
-int status_server_start(int port, long long started_at_ms, int serving, pthread_t *tid) {
+void status_server_start(int port, long long started_at_ms, int serving) {
     g_status_port = port;
     g_started_at_ms = started_at_ms;
     g_serving = serving;
-    return pthread_create(tid, NULL, status_http_main, NULL) == 0 ? 0 : -1;
+    g_started = pthread_create(&g_thread, NULL, status_http_main, NULL) == 0;
+    if (!g_started) {
+        set_last_errorf("pthread_create(status) failed");
+        relay_logf("pthread_create(status) failed\n");
+    }
+}
+
+void status_server_join(void) {
+    if (g_started) pthread_join(g_thread, NULL);
 }

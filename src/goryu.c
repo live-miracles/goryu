@@ -34,7 +34,6 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -184,18 +183,16 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
  * listener so no session starts, wait for the reader thread, which closes the readers
  * and their listener (sessions may still be sending), close every session's sockets and
  * wait for the session threads, then join the status thread, release libsrt and count the
- * log lines that were left out. ep is -1
- * when no epoll was created. Every way out of main after the listener is open goes
- * through here, so the order is written once. */
-static void shutdown_relay(SRTSOCKET srv, int ep, int serving, int status_thread_started,
-                           pthread_t status_tid) {
+ * log lines that were left out. ep is -1 when no epoll was created. Every way out of main
+ * after the listener is open goes through here, so the order is written once. */
+static void shutdown_relay(SRTSOCKET srv, int ep, int serving) {
     relay_request_stop();
     if (ep >= 0) srt_epoll_release(ep);
     srt_close(srv);
     if (serving) reader_server_join();
     tracker_close_all();
     tracker_wait_all();
-    if (status_thread_started) pthread_join(status_tid, NULL);
+    status_server_join();
     srt_cleanup();
     log_limit_flush();
 }
@@ -303,31 +300,25 @@ int main(int argc, char *argv[]) {
                    opts.in_port, LISTEN_BACKLOG, opts.out_uri_redacted);
     }
 
-    pthread_t status_tid;
-    int status_thread_started =
-        status_server_start(opts.status_port, started_at_ms, serving, &status_tid) == 0;
-    if (!status_thread_started) {
-        set_last_errorf("pthread_create(status) failed");
-        relay_logf("pthread_create(status) failed\n");
-    }
+    status_server_start(opts.status_port, started_at_ms, serving);
 
     int ep = srt_epoll_create();
     if (ep < 0) {
         set_last_errorf("srt_epoll_create: %s", srt_getlasterror_str());
         relay_logf("srt_epoll_create: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, -1, serving, status_thread_started, status_tid);
+        shutdown_relay(srv, -1, serving);
         return 1;
     }
     int ep_events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
     if (srt_epoll_add_usock(ep, srv, &ep_events) == SRT_ERROR) {
         set_last_errorf("srt_epoll_add_usock: %s", srt_getlasterror_str());
         relay_logf("srt_epoll_add_usock: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, ep, serving, status_thread_started, status_tid);
+        shutdown_relay(srv, ep, serving);
         return 1;
     }
 
     accept_loop(srv, ep, serving ? NULL : &target, &hook);
 
-    shutdown_relay(srv, ep, serving, status_thread_started, status_tid);
+    shutdown_relay(srv, ep, serving);
     return 0;
 }
