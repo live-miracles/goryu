@@ -168,6 +168,73 @@ static void test_a_refused_uri_never_echoes_its_passphrase(void) {
     CHECK(!strstr(o.out_uri_redacted, "0123456789"));
 }
 
+/* A value that is not a number used to be read as 0, which libsrt takes as a latency, and
+ * anything but "live" was file mode. The message names the option, never the value. */
+static void check_uri_refused(const char *query, const char *expected) {
+    relay_options_t o;
+    char err[512], in[256], out[256], want[512];
+    snprintf(in, sizeof in, "srt://0.0.0.0:10081?%s", query);
+    snprintf(out, sizeof out, "srt://127.0.0.1:10080?%s", query);
+    CHECK(parse_uris(in, "srt://127.0.0.1:10080", NULL, &o, err) == -1);
+    snprintf(want, sizeof want, "Bad input URI: %s", expected);
+    CHECK_STR(err, want);
+    CHECK(parse_uris("srt://0.0.0.0:10081", out, NULL, &o, err) == -1);
+    snprintf(want, sizeof want, "Bad output URI: %s", expected);
+    CHECK_STR(err, want);
+}
+
+static void check_uri_accepted(const char *query) {
+    relay_options_t o;
+    char err[512], in[256], out[256];
+    snprintf(in, sizeof in, "srt://0.0.0.0:10081?%s", query);
+    snprintf(out, sizeof out, "srt://127.0.0.1:10080?%s", query);
+    CHECK(parse_uris(in, out, NULL, &o, err) == 0);
+    CHECK_STR(err, "");
+}
+
+static void test_a_uri_option_with_a_bad_value_is_refused(void) {
+    static const char *const bad_ms[] = {
+        "abc", "240ms", "", "-1", "+240", "%20240", "2.5", "65536", "99999999999999999999"};
+    for (size_t i = 0; i < sizeof bad_ms / sizeof bad_ms[0]; ++i) {
+        char query[64];
+        snprintf(query, sizeof query, "mode=caller&latency=%s", bad_ms[i]);
+        check_uri_refused(query, "\"latency\" must be a whole number of milliseconds, 0 to 65535");
+        snprintf(query, sizeof query, "rcvlatency=%s&transtype=live", bad_ms[i]);
+        check_uri_refused(query,
+                          "\"rcvlatency\" must be a whole number of milliseconds, 0 to 65535");
+    }
+    check_uri_refused("groupconnect=yes", "\"groupconnect\" must be 0 or 1");
+    check_uri_refused("groupconnect=2", "\"groupconnect\" must be 0 or 1");
+    check_uri_refused("pbkeylen=abc", "\"pbkeylen\" must be 0, 16, 24 or 32");
+    check_uri_refused("pbkeylen=128", "\"pbkeylen\" must be 0, 16, 24 or 32");
+    check_uri_refused("transtype=Live", "\"transtype\" must be live or file");
+    check_uri_refused("transtype=", "\"transtype\" must be live or file");
+
+    check_uri_accepted("latency=0&rcvlatency=65535&groupconnect=0&pbkeylen=0&transtype=file");
+    check_uri_accepted("groupconnect=1&pbkeylen=16&transtype=live");
+    check_uri_accepted("pbkeylen=24");
+    check_uri_accepted("pbkeylen=32");
+    check_uri_accepted("latency=%3240"); /* decoded first, as it is when applied */
+}
+
+/* A "&" that a passphrase should have had as %26 cuts it short, and what follows looks like an
+ * option name: so an unknown name is refused, and is not shown. */
+static void test_a_uri_option_goryu_does_not_know_is_refused(void) {
+    static const char expected[] =
+        "every option must be name=value, with a name from: mode, transtype, groupconnect, "
+        "latency, rcvlatency, passphrase, pbkeylen, streamid (write a \"&\" in a value as %26)";
+    check_uri_refused("latencey=200", expected);
+    check_uri_refused("mode=caller&Latency=200", expected);
+    check_uri_refused("latency", expected);
+    check_uri_refused("=200", expected);
+    check_uri_refused("passphrase=abcdefghij&klmnop", expected);
+    check_uri_refused("passphrase=abc&defghij=k", expected); /* said before the length */
+
+    check_uri_accepted("");
+    check_uri_accepted("&latency=200&&mode=caller&");
+    check_uri_accepted("passphrase=abcdefghij%26klmnop&streamid=#!::r=camera1/main,m=publish");
+}
+
 /* SRT_BONDING_STATUS_PORT is the only way to move the status port in the two-URI form,
  * and it overrides the file's status_port too. A value that is not a port is ignored,
  * and the caller is told, instead of the port silently staying where it was. */
@@ -228,8 +295,7 @@ static void test_the_publish_hook_comes_from_the_config_file_only(void) {
     CHECK_STR(o.hook_host, "");
     remove(path);
     CHECK(parse_uris("srt://0.0.0.0:10081?publish_hook=http://10.0.1.9/", "srt://127.0.0.1:10080",
-                     NULL, &o, err) == 0);
-    CHECK_STR(o.hook_host, "");
+                     NULL, &o, err) == -1);
 
     path = write_config("\"passphrase\":\"\"",
                         ",\"publish_hook\":\"https://10.0.1.9/publish?token=sekret\"");
@@ -265,8 +331,7 @@ static void test_reader_port_serves_and_has_no_downstream(void) {
     remove(forward);
     /* the two-URI form only forwards */
     CHECK(parse_uris("srt://0.0.0.0:10081?reader_port=10008", "srt://127.0.0.1:10080", NULL, &o,
-                     err) == 0);
-    CHECK(o.reader_port == 0);
+                     err) == -1);
 }
 
 int main(void) {
@@ -278,6 +343,8 @@ int main(void) {
     test_two_uris();
     test_a_uri_must_be_srt_and_well_formed();
     test_a_refused_uri_never_echoes_its_passphrase();
+    test_a_uri_option_with_a_bad_value_is_refused();
+    test_a_uri_option_goryu_does_not_know_is_refused();
     test_the_status_port_override();
     test_the_wrong_number_of_arguments();
     test_the_publish_hook_comes_from_the_config_file_only();

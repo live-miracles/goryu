@@ -17,6 +17,23 @@ too. A value that is not a port number (1 to 65535) is ignored, and the log says
 (`SRT_BONDING_STATUS_PORT is not a port number ... ignored`). The variable keeps its
 name from before the rename to Goryu.
 
+A mistake in a URI's options stops Goryu at startup with a `Bad input URI` or
+`Bad output URI` line, which names the option but never shows its value:
+
+| Option | Accepted |
+|---|---|
+| `latency`, `rcvlatency` | milliseconds, digits only (`240`, not `240ms`), 0 to 65535 |
+| `groupconnect` | `0` or `1` |
+| `pbkeylen` | `0`, `16`, `24` or `32` |
+| `transtype` | `live` or `file` |
+| `passphrase` | 10 to 79 characters, or empty for none |
+| `mode`, `streamid` | not checked at startup; `mode` has no effect |
+
+Any other name is refused too, such as a misspelled `latencey`. Write a `&` inside a
+value as `%26`: what follows a bare one is taken for the next option.
+These are the options of Goryu's own command line. An encoder's settings are not
+affected.
+
 ## goryu.json
 
 ```json

@@ -259,7 +259,10 @@ about a second of the window's end, and at shutdown.
 Every SRT option Goryu applies is checked, and a refusal stops the relay at
 startup. An earlier version ignored libsrt's refusal of a too-short passphrase, so
 a configured but invalid passphrase left the whole relay, input and output,
-running without encryption and accepting callers that sent none.
+running without encryption and accepting callers that sent none. The options of the
+[two-URI command line](../2-usage/1-configuration.md#command-line) are checked before
+libsrt sees them, for both URIs: a latency of `abc` used to be read as 0, which libsrt
+accepts.
 
 The downstream connection's options are applied again on every connect, so a refusal
 there cannot stop the relay: that connect fails with `output socket: libsrt rejected
