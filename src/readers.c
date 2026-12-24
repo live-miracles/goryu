@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "log.h"
-#include "ratelimit.h"
+#include "log_limit.h"
 #include "runtime.h"
 
 #define NO_FEED (-1)
@@ -57,27 +57,17 @@ static feed_entry_t g_feeds[MAX_ACTIVE_SESSIONS]; /* under the table lock */
 
 /* The reader thread's own. */
 static unsigned long long g_last_id;
-static rate_window_t g_joined_log, g_closed_log, g_refused_log;
+static log_limit_t g_joined_log =
+    LOG_LIMIT("Reader joined", READER_LOG_MAX_PER_WINDOW, READER_LOG_WINDOW_MS);
+static log_limit_t g_closed_log =
+    LOG_LIMIT("Reader closed", READER_LOG_MAX_PER_WINDOW, READER_LOG_WINDOW_MS);
+static log_limit_t g_refused_log =
+    LOG_LIMIT("Reader refused", READER_LOG_MAX_PER_WINDOW, READER_LOG_WINDOW_MS);
 
 void readers_init(const reader_transport_t *transport) {
     g_transport = transport;
     memset(g_readers, 0, sizeof g_readers);
     memset(g_feeds, 0, sizeof g_feeds);
-    memset(&g_joined_log, 0, sizeof g_joined_log);
-    memset(&g_closed_log, 0, sizeof g_closed_log);
-    memset(&g_refused_log, 0, sizeof g_refused_log);
-}
-
-static int may_log(rate_window_t *window) {
-    return rate_window_allow(window, now_ms(), READER_LOG_MAX_PER_WINDOW, READER_LOG_WINDOW_MS);
-}
-
-static void log_suppressed(rate_window_t *window, const char *what) {
-    long long n = rate_window_take_suppressed(window, now_ms(), READER_LOG_WINDOW_MS);
-    if (n > 0) {
-        relay_logf("%s: %lld more suppressed in the last %d s (rate limit)\n", what, n,
-                   READER_LOG_WINDOW_MS / 1000);
-    }
 }
 
 /* ---- the reader thread ---- */
@@ -85,7 +75,7 @@ static void log_suppressed(rate_window_t *window, const char *what) {
 static void refuse(SRTSOCKET sock, const char *reason, const char *streamid, const char *ip,
                    int port) {
     srt_close(sock);
-    if (may_log(&g_refused_log)) {
+    if (log_limit_allow(&g_refused_log)) {
         relay_logf("Reader refused peer=%s:%d reason=%s streamid=%s\n", ip, port, reason,
                    streamid_or_empty(streamid));
     }
@@ -128,7 +118,7 @@ void readers_add(SRTSOCKET sock, const char *streamid, const char *ip, int port)
     pthread_mutex_unlock(&g_table_mu);
     pthread_mutex_unlock(&g_gate[i]);
 
-    if (may_log(&g_joined_log)) {
+    if (log_limit_allow(&g_joined_log)) {
         relay_logf("Reader joined peer=%s:%d publisher=%s streamid=%s\n", ip, port,
                    feed == NO_FEED ? "no" : "yes", streamid);
     }
@@ -157,7 +147,7 @@ static void close_reader(int i, const char *reason, const char *error, int only_
     pthread_mutex_unlock(&g_gate[i]);
 
     srt_close(gone.sock);
-    if (may_log(&g_closed_log)) {
+    if (log_limit_allow(&g_closed_log)) {
         relay_logf("Reader closed peer=%s:%d reason=%s%s%s%s duration_ms=%lld packets_queued=%lld "
                    "packets_dropped=%lld streamid=%s\n",
                    gone.ip, gone.port, reason, error[0] ? " error=\"" : "", error,
@@ -212,9 +202,6 @@ void readers_tick(void) {
     for (int i = 0; i < MAX_READERS; ++i) {
         if (g_readers[i].id) check_reader(i, now);
     }
-    log_suppressed(&g_joined_log, "Reader joined");
-    log_suppressed(&g_closed_log, "Reader closed");
-    log_suppressed(&g_refused_log, "Reader refused");
 }
 
 void readers_close_all(void) {

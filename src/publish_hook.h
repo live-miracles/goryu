@@ -65,8 +65,4 @@ int publish_hook_admits(const publish_hook_t *hook, const char *streamid, const 
 int publish_hook_allows_reconnect(const publish_hook_t *hook, const char *streamid, const char *ip,
                                   int port);
 
-/* Logs how many lines of either kind a window that has ended left out. The accept loop calls it
- * on every turn, so the count of a burst that then goes quiet is still written. */
-void publish_hook_log_tick(void);
-
 #endif

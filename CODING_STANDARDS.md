@@ -8,7 +8,8 @@ What a reviewer checks in a diff. How to work in the repository is in
 - Use `relay_logf` and the existing `key=value` style (`streamid=`, `peer=`, `reason=`,
   `duration_ms=`). It timestamps the line and writes control characters as `?`, so a
   caller's streamid cannot forge one; nothing writes to stderr around it.
-- Anything that can repeat per packet or per failure is bounded. libsrt's own log is capped
+- Anything that can repeat per packet or per failure is bounded, with a `LOG_LIMIT`
+  (`src/log_limit.h`), which also counts what it left out. libsrt's own log is capped
   at 20 lines/s process-wide
   ([ADR 0007](docs/adr/0007-cap-libsrt-log-output-process-wide.md)); its log level stays at
   errors only.

@@ -3,6 +3,7 @@
  * transport is scripted and the clock is fake; the calls of the reader thread and of the
  * session threads are played by hand, in the order each test is about. */
 
+#include "../../src/log_limit.h"
 #include "../../src/readers.h"
 #include "test.h"
 
@@ -10,7 +11,7 @@
 
 /* ---- stubs for what readers.c takes from libsrt, log.c and runtime.c ---- */
 
-static long long g_now;
+static long long g_now, g_start;
 long long now_ms(void) {
     return g_now;
 }
@@ -73,7 +74,8 @@ static int fake_counters(SRTSOCKET sock, long long *dropped, long long *bytes_se
 static const reader_transport_t g_transport = {fake_send, fake_connected, fake_counters};
 
 static void reset(void) {
-    g_now = 1000000;
+    log_limit_flush();
+    g_start = g_now += 1000000; /* the log windows of the last test have ended */
     g_log_count = 0;
     g_sends_after_close = 0;
     memset(g_closed, 0, sizeof g_closed);
@@ -97,6 +99,7 @@ static void run(int ms) {
     for (int t = 0; t < ms; t += 500) {
         g_now += 500;
         readers_tick();
+        log_limit_tick();
     }
 }
 
@@ -330,8 +333,8 @@ static void test_the_snapshot_lists_every_reader_fed_or_waiting(void) {
     if (!one || !two) return;
     CHECK_STR(one->streamid, "cam/one");
     CHECK_STR(two->streamid, "nobody");
-    CHECK(one->connected_at_ms == 1000000 + WALL_OFFSET);
-    CHECK(two->connected_at_ms == 1000250 + WALL_OFFSET);
+    CHECK(one->connected_at_ms == g_start + WALL_OFFSET);
+    CHECK(two->connected_at_ms == g_start + 250 + WALL_OFFSET);
     CHECK(one->bytes_sent == 0 && one->packets_dropped == 0);
 }
 

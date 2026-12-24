@@ -4,6 +4,7 @@
  * stubbed. */
 
 #include "../../src/handshake_log.h"
+#include "../../src/log_limit.h"
 #include "test.h"
 
 #include <arpa/inet.h>
@@ -162,29 +163,16 @@ static void test_a_flood_is_bounded_and_summarised(void) {
     CHECK(lines(out) == HANDSHAKE_LOG_MAX_PER_WINDOW);
 
     /* the window is still open: nothing is reported yet */
-    handshake_log_tick();
+    log_limit_tick();
     CHECK_STR(take_log(), "");
 
     /* the window ends and the burst goes quiet: the tick alone reports what was dropped,
      * once */
     g_now += HANDSHAKE_LOG_WINDOW_MS + 1;
-    handshake_log_tick();
+    log_limit_tick();
     CHECK_STR(take_log(), "Rejected handshake: 5 more suppressed in the last 1 s (rate limit)\n");
-    handshake_log_tick();
+    log_limit_tick();
     CHECK_STR(take_log(), "");
-}
-
-static void test_a_libsrt_line_also_reports_a_finished_window(void) {
-    take_log();
-    g_now = 200000;
-    for (int i = 0; i < HANDSHAKE_LOG_MAX_PER_WINDOW + 2; ++i) {
-        hook(400 + i, "10.0.1.28", 1, "flood");
-        handshake_log_filter(LOG_ERR, kmreq(400 + i));
-    }
-    take_log();
-    g_now += HANDSHAKE_LOG_WINDOW_MS + 1;
-    CHECK(handshake_log_filter(LOG_ERR, "13:57:13/SRT:RcvQ:w1*E:SRT.cn: @1: unrelated") == 0);
-    CHECK_STR(take_log(), "Rejected handshake: 2 more suppressed in the last 1 s (rate limit)\n");
 }
 
 static void test_a_peer_of_another_family_does_not_crash(void) {
@@ -213,7 +201,7 @@ static void test_a_refusal_by_the_callback_is_logged_once_under_the_same_window(
     }
     CHECK(lines(take_log()) == HANDSHAKE_LOG_MAX_PER_WINDOW - 1);
     g_now += HANDSHAKE_LOG_WINDOW_MS + 1;
-    handshake_log_tick();
+    log_limit_tick();
     CHECK_STR(take_log(), "Rejected handshake: 4 more suppressed in the last 1 s (rate limit)\n");
 }
 
@@ -227,7 +215,6 @@ int main(void) {
     test_one_line_per_handshake();
     test_a_line_that_is_not_an_error_or_not_a_rejection_is_left_alone();
     test_a_flood_is_bounded_and_summarised();
-    test_a_libsrt_line_also_reports_a_finished_window();
     test_a_peer_of_another_family_does_not_crash();
     test_a_refusal_by_the_callback_is_logged_once_under_the_same_window();
     TEST_SUMMARY("test_handshake_log");

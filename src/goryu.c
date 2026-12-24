@@ -44,6 +44,7 @@
 
 #include "handshake_log.h"
 #include "log.h"
+#include "log_limit.h"
 #include "net.h"
 #include "publish_hook.h"
 #include "reader_server.h"
@@ -119,8 +120,7 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
     while (relay_running()) {
         SRT_EPOLL_EVENT ev[MAX_EVENTS];
         int n = srt_epoll_uwait(ep, ev, MAX_EVENTS, 1000);
-        handshake_log_tick();
-        publish_hook_log_tick();
+        log_limit_tick();
         if (n <= 0) continue;
 
         for (int i = 0; i < n && relay_running(); ++i) {
@@ -142,7 +142,8 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
 /* Stops the relay, in the order that matters: ask everything to stop, close the
  * listener so no session starts, wait for the reader thread, which closes the readers
  * and their listener (sessions may still be sending), close every session's sockets and
- * wait for the session threads, then join the status thread and release libsrt. ep is -1
+ * wait for the session threads, then join the status thread, release libsrt and count the
+ * log lines that were left out. ep is -1
  * when no epoll was created. Every way out of main after the listener is open goes
  * through here, so the order is written once. */
 static void shutdown_relay(SRTSOCKET srv, int ep, int serving, int status_thread_started,
@@ -155,6 +156,7 @@ static void shutdown_relay(SRTSOCKET srv, int ep, int serving, int status_thread
     tracker_wait_all();
     if (status_thread_started) pthread_join(status_tid, NULL);
     srt_cleanup();
+    log_limit_flush();
 }
 
 int main(int argc, char *argv[]) {
