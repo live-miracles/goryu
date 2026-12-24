@@ -27,11 +27,13 @@ A mistake in a URI's options stops Goryu at startup with a `Bad input URI` or
 | `pbkeylen` | `0`, `16`, `24` or `32` |
 | `transtype` | `live` or `file` |
 | `passphrase` | 10 to 79 characters, or empty for none |
-| `mode`, `streamid` | not checked at startup; `mode` has no effect |
+| `mode` | `caller` or `listener`; it has no effect |
+| `streamid` | not checked at startup |
 
-Any other name is refused too, such as a misspelled `latencey`, and so are options longer
-than 1023 bytes in all, and any value with `%00` in it. Write a `&` inside a
-value as `%26`: what follows a bare one is taken for the next option.
+Any other name is refused too, such as a misspelled `latencey`, and so are an option given
+twice, options longer than 1023 bytes in all, any value with `%00` in it, and a host that is
+not a name or an IPv4 address. Write a `&` inside a value as `%26`: what follows a bare one
+is taken for the next option.
 These are the options of Goryu's own command line. An encoder's settings are not
 affected.
 

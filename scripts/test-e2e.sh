@@ -688,6 +688,20 @@ scenario_uri_mode() {
         "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri&latencey=200' '$out_uri' >'$WORK/u6.log' 2>&1; \
          [ \$? -eq 1 ] && grep -q 'Bad input URI: every option' '$WORK/u6.log' && ! grep -q latencey '$WORK/u6.log'"
 
+    local name uri
+    while IFS='|' read -r name uri; do
+        check "$name is refused without logging the passphrase" bash -c \
+            "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' '$uri' >'$WORK/slip.log' 2>&1; \
+             [ \$? -eq 1 ] && grep -q 'Bad output URI: ' '$WORK/slip.log' && ! grep -qE 'Listening|$PASSPHRASE' '$WORK/slip.log'"
+    done <<EOF
+an "&" where the "?" belongs|srt://127.0.0.1:$OUT&passphrase=$PASSPHRASE:5000
+a ";" where an "&" belongs|srt://127.0.0.1:$OUT?mode=caller;passphrase=$PASSPHRASE
+an empty passphrase before the real one|srt://127.0.0.1:$OUT?passphrase=&passphrase=$PASSPHRASE
+EOF
+    check "one URI alone is refused without logging its passphrase" bash -c \
+        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$out_uri&passphrase=$PASSPHRASE' >'$WORK/u7.log' 2>&1; \
+         [ \$? -eq 1 ] && grep -q 'but got one URI' '$WORK/u7.log' && ! grep -q '$PASSPHRASE' '$WORK/u7.log'"
+
     check "a status port variable that is not a port is ignored, and the log says so" bash -c \
         "SRT_BONDING_STATUS_PORT=nope LD_LIBRARY_PATH='$LIB_DIR' timeout 3 '$BIN' '$in_uri' '$out_uri' >'$WORK/u4.log' 2>&1; \
          grep -q 'SRT_BONDING_STATUS_PORT is not a port number' '$WORK/u4.log'"
