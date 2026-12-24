@@ -10,6 +10,7 @@
 
 #include "handshake_log.h"
 #include "log.h"
+#include "log_limit.h"
 #include "net.h"
 #include "readers.h"
 #include "relay_common.h"
@@ -27,6 +28,8 @@
 static SRTSOCKET g_listener = SRT_INVALID_SOCK;
 static int g_epoll = -1;
 static pthread_t g_thread;
+/* An error that stays comes back ten times a second. */
+static log_limit_t g_error_log = LOG_LIMIT("Reader port error", 3, 60000);
 
 /* ---- one reader's socket ---- */
 
@@ -119,6 +122,15 @@ static int fail(const char *op) {
     return -1;
 }
 
+/* The same for the running thread, which goes on after a pause so that an error that stays does
+ * not turn its loop into a busy one. */
+static void thread_failed(const char *op) {
+    const char *reason = srt_getlasterror_str();
+    set_last_errorf("reader port: %s: %s", op, reason);
+    if (log_limit_allow(&g_error_log)) relay_logf("reader port: %s: %s\n", op, reason);
+    sleep_ms(100);
+}
+
 static int open_listener(int port) {
     g_listener = srt_create_socket();
     if (g_listener == SRT_INVALID_SOCK) return fail("srt_create_socket");
@@ -179,8 +191,7 @@ static void accept_reader(void) {
     if (sock == SRT_INVALID_SOCK) {
         /* A caller that gave up while it was queued leaves nothing to accept. */
         if (srt_getlasterror(NULL) == SRT_EASYNCRCV) return;
-        fail("srt_accept");
-        sleep_ms(100); /* an error that stays must not turn the loop into a busy one */
+        thread_failed("srt_accept");
         return;
     }
     char streamid[STREAMID_MAX + 1];
@@ -202,10 +213,7 @@ static void *reader_main(void *arg) {
         long long left = next_tick - now_ms();
         int n = srt_epoll_uwait(g_epoll, &event, 1, left > 0 ? left : 0);
         if (n > 0) accept_reader();
-        if (n < 0) {
-            fail("srt_epoll_uwait");
-            sleep_ms(READER_TICK_MS);
-        }
+        if (n < 0) thread_failed("srt_epoll_uwait");
         if (now_ms() < next_tick) continue;
         readers_tick();
         next_tick = now_ms() + READER_TICK_MS;

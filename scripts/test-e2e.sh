@@ -437,8 +437,9 @@ scenario_status_no_fds() {
     check "SIGTERM still ends the relay" exited_within "$GPID" 6
 }
 
-start_faulty_goryu() { # start_faulty_goryu <fault>; sets GPID. See tests/e2e/accept_faults.c
-    write_config "$WORK/c.json" ""
+# start_faulty_goryu <fault> [write_serve_config]; sets GPID. See tests/e2e/accept_faults.c
+start_faulty_goryu() {
+    "${2:-write_config}" "$WORK/c.json" ""
     ACCEPT_FAULT="$1" LD_PRELOAD="$ACCEPT_FAULTS" LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$WORK/c.json" >"$WORK/g.log" 2>&1 &
     GPID=$!
     PIDS+=("$GPID")
@@ -481,6 +482,19 @@ accept_errors() { # accept_errors <fault> <the call that fails>
 }
 scenario_accept_fails() { ports 72; accept_errors fail srt_accept; }
 scenario_accept_poll_fails() { ports 73; accept_errors poll srt_epoll_uwait; }
+
+# The reader port, whose errors have their own limit.
+serve_accept_errors() { # serve_accept_errors <fault> <the call that fails>
+    start_faulty_goryu "$1" write_serve_config
+    start_readers one demo/key
+    check "the failure is logged" wait_for 10 log_has "reader port: $2: " "$WORK/g.log"
+    check "the relay does not spin" stays_calm "$GPID"
+    check "nor flood the log" log_lines_at_most 3 "reader port: $2: " "$WORK/g.log"
+    kill -TERM "$GPID"
+    check "SIGTERM ends the relay" exited_within "$GPID" 6
+}
+scenario_serve_accept_fails() { ports 74; serve_accept_errors fail srt_accept; }
+scenario_serve_accept_poll_fails() { ports 75; serve_accept_errors poll srt_epoll_uwait; }
 
 scenario_forward() {
     ports 2
@@ -1904,7 +1918,7 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
-    status_no_fds accept_departed bonded_accept_departed accept_fails accept_poll_fails
+    status_no_fds accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_fails serve_accept_poll_fails
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
