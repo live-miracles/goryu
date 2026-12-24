@@ -11,7 +11,6 @@
  *
  * Usage:
  *   goryu <config.json>
- *   goryu <srt-input-uri> <srt-output-uri>
  *
  * With "reader_port" in place of the output keys it serves the payload to local SRT
  * readers instead of forwarding it.
@@ -51,7 +50,6 @@
 #include "session.h"
 #include "srt_log.h"
 #include "srt_opts.h"
-#include "srt_uri.h"
 #include "status_api.h"
 #include "stream_state.h"
 #include "tracker.h"
@@ -219,41 +217,26 @@ int main(int argc, char *argv[]) {
         return 0;
     }
 
-    if (argc != 2 && argc != 3) {
+    if (argc != 2) {
         fprintf(stderr,
                 "Usage: %s [--version]\n"
-                "   or: %s <config.json>\n"
-                "   or: %s <srt-input-uri> <srt-output-uri>\n",
-                argv[0], argv[0], argv[0]);
+                "   or: %s <config.json>\n",
+                argv[0], argv[0]);
         return 1;
     }
 
     relay_options_t opts;
     char err[512];
-    int parsed =
-        parse_relay_options(argc, argv, getenv("SRT_BONDING_STATUS_PORT"), &opts, err, sizeof err);
-    /* The options hold copies now. Every local user can read a process's arguments (ps,
-     * /proc/<pid>/cmdline), so the two-URI form's passphrase goes from them at once. */
-    if (argc == 3) {
-        scrub_uri_passphrase(argv[1]);
-        scrub_uri_passphrase(argv[2]);
-    }
-    if (parsed < 0) {
+    if (read_relay_options(argv[1], &opts, err, sizeof err) < 0) {
         relay_logf("%s\n", err);
         return 1;
     }
-    /* Ignored, not refused, so a config with an extra key still starts and a status
-     * port variable that is not a port does not stop the relay; but a misspelled
-     * optional key changes what the relay does, so they are said. */
+    /* Ignored, not refused, so a config with an extra key still starts; but a misspelled
+     * optional key changes what the relay does, so it is said. */
     if (opts.unknown_key_count > 0) {
         relay_logf("Config file %s: ignoring %d unknown key(s), the first is \"%s\"; "
                    "check the spelling\n",
                    argv[1], opts.unknown_key_count, opts.unknown_key);
-    }
-    if (opts.status_port_env_ignored) {
-        relay_logf("SRT_BONDING_STATUS_PORT is not a port number (1 to 65535), ignored; "
-                   "the status port is %d\n",
-                   opts.status_port);
     }
 
     int serving = opts.reader_port != 0;

@@ -344,8 +344,6 @@ static void test_load_config_file(void) {
     remove(big_path);
 }
 
-/* ---- URIs ---- */
-
 /* ---- output_passphrase ---- */
 
 #define OUT_FMT                                                                                    \

@@ -369,12 +369,7 @@ static void test_a_session_that_ended_while_the_hook_was_asked_goes_no_further(v
 }
 
 static void test_a_publisher_without_a_streamid(void) {
-    reset(""); /* gets the one in the downstream URI */
-    snprintf(g_target.srt.default_streamid, sizeof g_target.srt.default_streamid, "from/uri");
-    forward();
-    CHECK_STR(g_out_streamid, "from/uri");
-
-    reset(""); /* or none, and is still forwarded */
+    reset(""); /* is still forwarded */
     then(INPUT_DATA, "p1", NULL);
     forward();
     CHECK_STR(g_sent, "p1|");

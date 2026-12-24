@@ -4,38 +4,11 @@
 
 ```text
 goryu <config.json>
-goryu <srt-input-uri> <srt-output-uri>
 goryu --version
 ```
 
-The config-file form is the one to use. The two-URI form takes SRT socket
-options directly from each URI's query string (`transtype`, `groupconnect`,
-`latency`, `rcvlatency`, `passphrase`, `pbkeylen`) and listens for status on
-port `8081`. The environment variable `SRT_BONDING_STATUS_PORT` moves that port; it is
-the only way to do so in this form, and it overrides `status_port` of a config file
-too. A value that is not a port number (1 to 65535) is ignored, and the log says so
-(`SRT_BONDING_STATUS_PORT is not a port number ... ignored`). The variable keeps its
-name from before the rename to Goryu.
-
-A mistake in a URI's options stops Goryu at startup with a `Bad input URI` or
-`Bad output URI` line, which names the option but never shows its value:
-
-| Option | Accepted |
-|---|---|
-| `latency`, `rcvlatency` | milliseconds, digits only (`240`, not `240ms`), 0 to 65535 |
-| `groupconnect` | `0` or `1` |
-| `pbkeylen` | `0`, `16`, `24` or `32` |
-| `transtype` | `live` or `file` |
-| `passphrase` | 10 to 79 characters, or empty for none |
-| `mode` | `caller` or `listener`; it has no effect |
-| `streamid` | anything without `;passphrase=`, which is a `;` typed for a `&`; its length is not checked at startup |
-
-Any other name is refused too, such as a misspelled `latencey`, and so are an option given
-twice, options longer than 1023 bytes in all, any value with `%00` in it, and a host that is
-not a name or an IPv4 address. Write a `&` inside a value as `%26`: what follows a bare one
-is taken for the next option. A `;` can stay as it is, or be written as `%3B`.
-These are the options of Goryu's own command line. An encoder's settings are not
-affected.
+Everything is set in the config file. Any other number of arguments prints the usage text and
+exits with status 1.
 
 ## goryu.json
 
@@ -82,7 +55,7 @@ keys and no comments:
   does without a word.
 - In a string only the escapes `\"`, `\\` and `\/` are understood; any other is refused.
 
-In this mode the input listener runs `transtype=live` with `latency=240` ms and
+The input listener runs `transtype=live` with `latency=240` ms and
 group connections enabled, and the downstream connection is a caller with
 `transtype=live` and `latency=200` ms. The negotiated values are reported in the
 status API.
@@ -115,11 +88,10 @@ ffmpeg -i "srt://127.0.0.1:10008?mode=caller&transtype=live&streamid=camera1/mai
   passphrase (one that sends a passphrase is refused), and the publish hook is not asked about
   them. The publisher port takes no readers and the reader port no publishers.
 - A streamid is required on both sides. A reader without one is refused, and so is a publisher
-  (`Publisher refused ... reason=no_streamid`): there is no downstream URI to take one from,
-  and no reader could ask for its stream.
+  (`Publisher refused ... reason=no_streamid`): no reader could ask for its stream.
 - `reader_port` together with `output_host`, `output_port` or `output_passphrase`, neither of
   the two modes, or a `reader_port` equal to `input_port` stops Goryu at startup with an error
-  that names the keys. The two-URI command line only forwards.
+  that names the keys.
 - [100 readers on one stream](../3-operations/1-reliability.md#how-many-readers) is what is
   tested.
 - The latency is libsrt's 120 ms, or more if the reader asks for more.
@@ -189,7 +161,6 @@ to the downstream:
   changes. A path or query may carry a token: Goryu logs only the host and port.
 - Streamids travel to the hook unencrypted, so keep it on the same host or a private
   network.
-- The two-URI command line has no publish hook.
 
 A streamid is not a second password: SRT sends it unencrypted in the handshake. The hook
 limits what a caller who has the [passphrase](#passphrase) can publish.
@@ -232,12 +203,6 @@ refuses to run otherwise, and every other SRT option it applies is checked the s
 way, so a refused option stops the relay instead of being ignored (the
 [reason](../3-operations/1-reliability.md#refused-srt-options)). The passphrase is
 not written to the log; see [Architecture](../4-reference/2-architecture.md#logging).
-
-The two-URI command line follows the same rule for a `passphrase` in either URI.
-Every local user can read a process's command line (`ps`, `/proc/<pid>/cmdline`), so
-Goryu overwrites a passphrase there with `*` as soon as it has read it. It is still
-visible for that first moment and in your shell history, which is another reason to
-use the config file.
 
 A caller with a wrong or missing passphrase is rejected by libsrt during the
 handshake, before Goryu is handed a connection. Goryu logs one line with the

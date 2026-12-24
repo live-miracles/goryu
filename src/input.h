@@ -71,17 +71,17 @@ typedef struct input {
     SRTSOCKET conn;
     int slot;
     int bonded;
-    char streamid[1024]; /* the connection's, else the default; "" when neither */
+    char streamid[1024]; /* the one the publisher set, "" if none */
     char peer_ip[INET6_ADDRSTRLEN];
     int peer_port;
     int receiving;          /* the first receive has been made */
     long long last_data_ms; /* when the last packet came, else the first receive began */
 } input_t;
 
-/* Opens an accepted connection: applies the receive timeout, settles the streamid (the
- * connection's own, else `default_streamid`, which may be "") and logs the accept. */
+/* Opens an accepted connection: applies the receive timeout, reads the streamid and logs
+ * the accept. */
 void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn, int slot,
-                const char *peer_ip, int peer_port, const char *default_streamid);
+                const char *peer_ip, int peer_port);
 
 /* The session's loop runs while this is true. */
 int input_connected(const input_t *in);

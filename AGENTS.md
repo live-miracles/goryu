@@ -31,7 +31,7 @@ Bunryu is a consumer you cannot see from this repo, so these are interfaces:
   leg disappears from `legs[]`). Adding a field is safe; anything else is a
   breaking change ([ADR 0003](docs/adr/0003-bunryu-compatibility-contract.md)).
 - **The `goryu.json` keys** (six required, and the optional `output_passphrase` and
-  `publish_hook`; `reader_port` replaces the output keys) and the two-URI command line.
+  `publish_hook`; `reader_port` replaces the output keys).
 
 ## Highest priority: stability and reliability
 
@@ -62,9 +62,8 @@ Every failure or recovery path leaves a line that explains it afterwards, throug
 [CODING_STANDARDS.md](CODING_STANDARDS.md#logging).
 
 Logs hold streamids (often stream keys) and peer addresses unredacted. The passphrase never
-goes in one: log a URI only through `redact_srt_uri()`, and keep config values out of error
-messages (a config error names the key and the passphrase's length). The publish hook's URL may
-hold a token: log its host and port only.
+goes in one: keep config values out of error messages (a config error names the key and the
+passphrase's length). The publish hook's URL may hold a token: log its host and port only.
 
 ## Code map
 
@@ -78,8 +77,7 @@ each header have the detail. Where to start:
   `reader_server.c` (libsrt, the reader thread).
 - **Status API:** `stats.c` (reads libsrt) → `telemetry.c` (the rules) → `stream_state.c` →
   `status_json.c` → `status_api.c`. Serve mode's readers come from `readers_snapshot`.
-- **Startup and shutdown:** `goryu.c`, `relay_options.c`, `relay_config.c` (goryu.json), `srt_uri.c`
-  (the two URIs).
+- **Startup and shutdown:** `goryu.c`, `relay_options.c`, `relay_config.c` (goryu.json).
 - **Limits and timeouts:** `relay_common.h`.
 
 Not visible from the files themselves:

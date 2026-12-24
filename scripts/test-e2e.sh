@@ -343,6 +343,13 @@ scenario_cli() {
         "LD_LIBRARY_PATH='$LIB_DIR' '$BIN' '$WORK/nope.json' >/dev/null 2>&1; [ \$? -eq 1 ]"
     check "a directory as the config file exits 1" bash -c \
         "LD_LIBRARY_PATH='$LIB_DIR' '$BIN' '$WORK' >/dev/null 2>&1; [ \$? -eq 1 ]"
+    local in_uri="srt://127.0.0.1:$IN?passphrase=$PASSPHRASE" out_uri="srt://127.0.0.1:$OUT?passphrase=$PASSPHRASE"
+    check "two arguments exit 1 with usage and show no passphrase" bash -c \
+        "out=\$(LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' '$out_uri' 2>&1); \
+         [ \$? -eq 1 ] && echo \"\$out\" | grep -q Usage: && ! echo \"\$out\" | grep -qE 'Listening|$PASSPHRASE'"
+    check "a URI as the config file is refused without logging its passphrase" bash -c \
+        "out=\$(LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' 2>&1); \
+         [ \$? -eq 1 ] && echo \"\$out\" | grep -q 'Expected a config file, but got a URI' && ! echo \"\$out\" | grep -q '$PASSPHRASE'"
 }
 
 scenario_bad_config() {
@@ -696,63 +703,8 @@ scenario_passphrase() {
     check "data flows over the encrypted path" forwarding demo/enc
     check "an accepted caller adds no rejection line" bash -c \
         "[ \"\$(grep -c 'Rejected handshake' '$WORK/g.log')\" = '$rejected_before' ]"
+    check "the startup line shows the output with its passphrase redacted" log_has "passphrase=<redacted>" "$WORK/g.log"
     check "the passphrase never appears in the log afterwards either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
-}
-
-scenario_uri_mode() {
-    ports 9
-    local in_uri="srt://127.0.0.1:$IN?mode=listener&groupconnect=1&transtype=live&latency=240"
-    local out_uri="srt://127.0.0.1:$OUT?mode=caller&transtype=live&latency=200"
-    local env_status="SRT_BONDING_STATUS_PORT=$STATUS"
-
-    check "a too-short passphrase in the input URI is refused" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri&passphrase=short' '$out_uri' >'$WORK/u1.log' 2>&1; \
-         [ \$? -eq 1 ] && ! grep -q Listening '$WORK/u1.log'"
-    check "a too-short passphrase in the output URI is refused" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' '$out_uri&passphrase=short' >'$WORK/u2.log' 2>&1; \
-         [ \$? -eq 1 ] && ! grep -q Listening '$WORK/u2.log'"
-    check "a malformed URI is refused without logging its passphrase" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' 'srt://nohost?passphrase=$PASSPHRASE' '$out_uri' >'$WORK/u3.log' 2>&1; \
-         [ \$? -eq 1 ] && grep -q 'Bad input URI' '$WORK/u3.log' && ! grep -q '$PASSPHRASE' '$WORK/u3.log'"
-    check "a non-srt scheme is refused" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' 'udp://127.0.0.1:$IN' '$out_uri' >/dev/null 2>&1; [ \$? -eq 1 ]"
-
-    check "a latency that is not a number is refused, and the log names the option" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' 'srt://127.0.0.1:$OUT?mode=caller&latency=abc' >'$WORK/u5.log' 2>&1; \
-         [ \$? -eq 1 ] && grep -q 'Bad output URI: \"latency\" must be' '$WORK/u5.log' && ! grep -q Listening '$WORK/u5.log'"
-    check "an unknown option is refused without logging it" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri&latencey=200' '$out_uri' >'$WORK/u6.log' 2>&1; \
-         [ \$? -eq 1 ] && grep -q 'Bad input URI: every option' '$WORK/u6.log' && ! grep -q latencey '$WORK/u6.log'"
-
-    local name uri
-    while IFS='|' read -r name uri; do
-        check "$name is refused without logging the passphrase" bash -c \
-            "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$in_uri' '$uri' >'$WORK/slip.log' 2>&1; \
-             [ \$? -eq 1 ] && grep -q 'Bad output URI: ' '$WORK/slip.log' && ! grep -qE 'Listening|$PASSPHRASE' '$WORK/slip.log'"
-    done <<EOF
-an "&" where the "?" belongs|srt://127.0.0.1:$OUT&passphrase=$PASSPHRASE:5000
-a ";" where an "&" belongs|srt://127.0.0.1:$OUT?mode=caller;passphrase=$PASSPHRASE
-a ";" after the streamid|srt://127.0.0.1:$OUT?streamid=demo/key;passphrase=$PASSPHRASE
-an empty passphrase before the real one|srt://127.0.0.1:$OUT?passphrase=&passphrase=$PASSPHRASE
-EOF
-    check "one URI alone is refused without logging its passphrase" bash -c \
-        "env $env_status LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$out_uri&passphrase=$PASSPHRASE' >'$WORK/u7.log' 2>&1; \
-         [ \$? -eq 1 ] && grep -q 'but got one URI' '$WORK/u7.log' && ! grep -q '$PASSPHRASE' '$WORK/u7.log'"
-
-    check "a status port variable that is not a port is ignored, and the log says so" bash -c \
-        "SRT_BONDING_STATUS_PORT=nope LD_LIBRARY_PATH='$LIB_DIR' timeout 3 '$BIN' '$in_uri' '$out_uri' >'$WORK/u4.log' 2>&1; \
-         grep -q 'SRT_BONDING_STATUS_PORT is not a port number' '$WORK/u4.log'"
-
-    start_sink
-    env "$env_status" LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$in_uri&passphrase=$PASSPHRASE" \
-        "$out_uri&passphrase=$PASSPHRASE&pbkeylen=16" >"$WORK/g.log" 2>&1 &
-    GPID=$!
-    PIDS+=("$GPID")
-    check "the relay starts from two URIs" wait_for 5 status
-    check "the passphrase is not logged in URI mode either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
-    check "nor left readable in the process's command line" bash -c \
-        "tr '\\0' ' ' </proc/$GPID/cmdline | grep -q 'passphrase=\\*\\*\\*' && ! grep -q '$PASSPHRASE' /proc/$GPID/cmdline"
-    check "the log shows the redacted output URI" log_has "passphrase=<redacted>" "$WORK/g.log"
 }
 
 scenario_output_passphrase() {
@@ -1066,31 +1018,6 @@ scenario_churn() {
         test "$(open_fds "$GPID")" -le $((fds_before + 3))
     check "threads did not grow (before $threads_before, after $(threads "$GPID"))" \
         test "$(threads "$GPID")" -le $((threads_before + 1))
-}
-
-# libsrt takes a streamid of at most 512 bytes. The one in the downstream URI is what a
-# publisher without a streamid gets, and a longer one used to be refused by libsrt and
-# ignored by the relay, which then connected downstream with no streamid at all.
-scenario_long_output_streamid() {
-    ports 25
-    local long_id
-    long_id="$(printf 'x%.0s' $(seq 1 600))"
-    local in_uri="srt://127.0.0.1:$IN?mode=listener&groupconnect=1&transtype=live"
-    local out_uri="srt://127.0.0.1:$OUT?mode=caller&transtype=live&streamid=$long_id"
-    start_sink
-    SRT_BONDING_STATUS_PORT="$STATUS" LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$in_uri" "$out_uri" >"$WORK/g.log" 2>&1 &
-    GPID=$!
-    PIDS+=("$GPID")
-    wait_for 5 status
-    start_pub ""
-    check "the publisher is accepted" wait_for 10 status_has '.streamStates[0].inputActive == true'
-    check "the refused streamid is logged by name, not by value" wait_for 10 log_has "libsrt rejected option streamid" "$WORK/g.log"
-    check "the rejection line does not carry the streamid" bash -c \
-        "grep 'libsrt rejected option' '$WORK/g.log' | grep -qv 'xxxxxxxxxxxxxxxx'"
-    check "the relay does not connect downstream without it" status_has '.streamStates[0].outputConnected == false'
-    check "the failure is retried with backoff" wait_for 20 status_has '.streamStates[0].retryFailures >= 2'
-    check "the stream's lastError says why" status_has '.streamStates[0].lastError | contains("libsrt rejected option streamid")'
-    check "the relay is still alive" kill -0 "$GPID"
 }
 
 # glibc sizes a thread's stack from the stack limit of the process. The status reply
@@ -2231,9 +2158,9 @@ scenario_bonded_link_late() {
 
 # --- run --------------------------------------------------------------------
 
-ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
+ALL=(cli bad_config unknown_key output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
-    bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
+    bonded_abrupt_end status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
     status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_departed serve_accept_fails serve_accept_poll_fails

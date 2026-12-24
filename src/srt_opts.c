@@ -15,28 +15,24 @@ int set_srt_flag(SRTSOCKET sock, SRT_SOCKOPT opt, const char *name, const void *
     return -1;
 }
 
-static int set_given(SRTSOCKET sock, SRT_SOCKOPT opt, const char *name, const opt_int_t *number,
-                     char *err, size_t err_sz) {
-    if (!number->given) return 0;
-    return set_srt_flag(sock, opt, name, &number->value, sizeof number->value, err, err_sz);
+static int set_int(SRTSOCKET sock, SRT_SOCKOPT opt, const char *name, int value, char *err,
+                   size_t err_sz) {
+    return set_srt_flag(sock, opt, name, &value, sizeof value, err, err_sz);
 }
 
 int apply_srt_opts(SRTSOCKET sock, const srt_settings_t *settings, char *err, size_t err_sz) {
     if (err && err_sz > 0) err[0] = '\0';
 
-    if (settings->transtype != TRANSTYPE_NOT_GIVEN) {
-        SRT_TRANSTYPE tt = settings->transtype == TRANSTYPE_LIVE ? SRTT_LIVE : SRTT_FILE;
-        if (set_srt_flag(sock, SRTO_TRANSTYPE, "transtype", &tt, sizeof tt, err, err_sz) != 0)
-            return -1;
-    }
-    if (set_given(sock, SRTO_GROUPCONNECT, "groupconnect", &settings->groupconnect, err, err_sz) !=
-            0 ||
-        set_given(sock, SRTO_LATENCY, "latency", &settings->latency_ms, err, err_sz) != 0 ||
-        set_given(sock, SRTO_RCVLATENCY, "rcvlatency", &settings->rcvlatency_ms, err, err_sz) != 0)
+    SRT_TRANSTYPE live = SRTT_LIVE;
+    if (set_srt_flag(sock, SRTO_TRANSTYPE, "transtype", &live, sizeof live, err, err_sz) != 0)
         return -1;
-    if (settings->passphrase_given &&
-        set_srt_flag(sock, SRTO_PASSPHRASE, "passphrase", settings->passphrase,
+    if (settings->groupconnect &&
+        set_int(sock, SRTO_GROUPCONNECT, "groupconnect", 1, err, err_sz) != 0)
+        return -1;
+    if (set_int(sock, SRTO_LATENCY, "latency", settings->latency_ms, err, err_sz) != 0) return -1;
+    if (!settings->passphrase[0]) return 0;
+    if (set_srt_flag(sock, SRTO_PASSPHRASE, "passphrase", settings->passphrase,
                      (int)strlen(settings->passphrase), err, err_sz) != 0)
         return -1;
-    return set_given(sock, SRTO_PBKEYLEN, "pbkeylen", &settings->pbkeylen, err, err_sz);
+    return set_int(sock, SRTO_PBKEYLEN, "pbkeylen", 16, err, err_sz);
 }

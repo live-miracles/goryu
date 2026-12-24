@@ -67,11 +67,6 @@ static int refuse_option(const char *opt_error, char *err, size_t err_sz) {
 static int transport_connect(SRTSOCKET sock, const output_target_t *target, const char *streamid,
                              char *err, size_t err_sz) {
     char opt_error[256];
-    SRT_TRANSTYPE tt = SRTT_LIVE;
-    if (set_srt_flag(sock, SRTO_TRANSTYPE, "transtype", &tt, sizeof tt, opt_error,
-                     sizeof opt_error) != 0) {
-        return refuse_option(opt_error, err, err_sz);
-    }
     if (apply_srt_opts(sock, &target->srt, opt_error, sizeof opt_error) != 0) {
         return refuse_option(opt_error, err, err_sz);
     }

@@ -30,9 +30,9 @@ Goryu can serve.
 | File | Role |
 |---|---|
 | `goryu.c` | Entry point: the listener, the accept loop, shutdown order |
-| `relay_options.c` | The command line (a config file or two URIs) and the status port variable, turned into one options struct, with each side's SRT options as checked values. Pure |
+| `relay_options.c` | The config file turned into one options struct, with each side's SRT options as checked values. Pure |
 | `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, one receive loop that passes the stream on to the output or the readers, release) |
-| `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid (the connection's, else the downstream URI's), bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
+| `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid, bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
 | `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, and whether a running session may reconnect, under one deadline for connect, send and reply, and logs a refusal or a failure. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
 | `readers.c` | Serve mode's [readers](../3-operations/1-reliability.md#readers): the reader table, who is fed by which session, the waiting and slow limits, the log lines. Runs without libsrt through a small transport ([ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md)) |
@@ -44,8 +44,7 @@ Goryu can serve.
 | `status_json.c`, `json_out.c` | The status JSON written from a snapshot it is handed (pure), and the JSON writers |
 | `status_api.c` | The loopback HTTP thread around them |
 | `relay_config.c` | `goryu.json`: a strict scanner for a flat object ([ADR 0012](../adr/0012-goryu-json-is-read-by-a-strict-scanner.md)), and the publish hook's URL. Pure |
-| `srt_uri.c` | The SRT URIs of the two-URI command line: reads one into a host, a port and checked options, or refuses it without showing it; redacts one for the log and scrubs one on the command line, malformed or not. Pure |
-| `srt_settings.c`, `parse_number.c` | What both forms of the command line share: the SRT options of one side and the passphrase rules; reading a number from text |
+| `srt_settings.c`, `parse_number.c` | The SRT options of one side and the passphrase rules; reading a number from text |
 | `srt_log.c` | What libsrt logs, on its way to Goryu's log: errors only, capped for the whole process ([ADR 0007](../adr/0007-cap-libsrt-log-output-process-wide.md)), and a line with the caller's address for a handshake that is rejected: a listen callback records the address and streamid, the log handler matches the error ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)) |
 | `srt_opts.c` | Sets the SRT options that were given on a socket and reports a refused one |
 | `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it, and the publish hook's request goes through it |

@@ -139,7 +139,7 @@ static const char *run_stream(session_t *s, const publish_hook_t *hook) {
 
 /* Whether the publisher may hold its streamid, and now does. If not, why is logged. */
 static int admit(session_t *s, const publish_hook_t *hook) {
-    /* With no downstream URI to name it, no reader could ask for this stream. */
+    /* No reader could ask for a stream without a name. */
     if (!s->target && !s->input.streamid[0]) {
         relay_logf("Publisher refused peer=%s:%d reason=no_streamid\n", s->peer_ip, s->peer_port);
         return 0;
@@ -164,9 +164,7 @@ static void *session_main(void *arg) {
     free(args);
     long long started_at_ms = now_ms();
 
-    /* A publisher that sets no streamid gets the one in the downstream URI. */
-    input_open(&s.input, &srt_input_transport, conn, s.slot, s.peer_ip, s.peer_port,
-               s.target ? s.target->srt.default_streamid : "");
+    input_open(&s.input, &srt_input_transport, conn, s.slot, s.peer_ip, s.peer_port);
 
     if (admit(&s, hook)) {
         set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);

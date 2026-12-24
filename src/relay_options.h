@@ -5,10 +5,7 @@
 
 #include "srt_settings.h"
 
-#define RELAY_DEFAULT_STATUS_PORT 8081
-
-/* What the relay runs with, from either form of the command line: a config file, or an
- * input and an output SRT URI. */
+/* What the relay runs with, from the config file. */
 typedef struct relay_options {
     char in_host[256];
     int in_port;
@@ -20,26 +17,19 @@ typedef struct relay_options {
     srt_settings_t out_srt;      /* of the downstream connection */
     char out_uri_redacted[2048]; /* the downstream as it may be logged: no passphrase */
     int status_port;
-    /* The publish hook, from the config file only; hook_host is "" without one. hook_path
-     * may hold a token: it is never logged. */
+    /* The publish hook; hook_host is "" without one. hook_path may hold a token: it is
+     * never logged. */
     char hook_host[256];
     int hook_port;
-    char hook_path[1025]; /* the URL's path and query, plus the "/" a bare host gets */
-    /* Things the relay does about, but does not refuse over. */
-    int unknown_key_count;       /* keys in the config file that Goryu does not know */
-    char unknown_key[64];        /* the first of them */
-    int status_port_env_ignored; /* the status port variable was set to something that is not a port
-                                  */
+    char hook_path[1025];  /* the URL's path and query, plus the "/" a bare host gets */
+    int unknown_key_count; /* keys in the config file that Goryu does not know */
+    char unknown_key[64];  /* the first of them */
 } relay_options_t;
 
-/* Reads the command line (argc is 2 for a config file, 3 for two URIs) without
- * logging or touching libsrt. status_port_env is the value of SRT_BONDING_STATUS_PORT
- * (NULL if unset): the only way to move the status port in the two-URI form, and it
- * overrides the config file's status_port too.
+/* Reads the config file at path without logging or touching libsrt.
  *
  * Returns 0, or -1 with a one-line reason in err. The reason never contains a
- * passphrase: it names the key, and a URI is only ever written redacted. */
-int parse_relay_options(int argc, char *argv[], const char *status_port_env, relay_options_t *opts,
-                        char *err, size_t err_sz);
+ * passphrase: it names the key, and a URI given as the path is not shown. */
+int read_relay_options(const char *path, relay_options_t *opts, char *err, size_t err_sz);
 
 #endif
