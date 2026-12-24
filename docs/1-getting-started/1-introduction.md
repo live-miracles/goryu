@@ -1,13 +1,18 @@
 # Introduction
 
-Goryu is a standalone SRT relay. It listens on one SRT port, accepts the
-encoder's connection, and forwards the MPEG-TS payload to a downstream SRT
-server, copying the caller's `streamid` onto the outgoing connection.
+Goryu is a standalone SRT server for bonded input. It listens on one SRT port, accepts the
+encoder's connection, and passes the MPEG-TS payload on in one of two ways:
+
+- **Forward mode:** to a downstream SRT server, copying the caller's `streamid` onto the
+  outgoing connection.
+- **Serve mode:** to [readers](../2-usage/1-configuration.md#serving-readers), SRT callers on the
+  same host that ask for a stream by its `streamid`. It saves the second SRT hop when the
+  programs that use the stream run next to Goryu.
 
 It exists because SRT _bonding_ (one stream sent over several links at once)
 is implemented in libsrt as a socket group, and most SRT servers cannot accept a
-group. Goryu terminates the group, so the server behind it only ever sees an
-ordinary single SRT publish.
+group. Goryu terminates the group, so whatever is behind it only ever sees an
+ordinary single SRT connection.
 
 ## Bonded and plain input
 
@@ -48,7 +53,9 @@ The [status API](../4-reference/1-status-api.md) reports which one a stream is
    | reads one MPEG-TS payload   |
    +-----------------------------+
               |
-              +----> srt:// output, same streamid
+              +----> forward mode: srt:// output, same streamid
+              |
+              +----> serve mode: every reader of that streamid
 ```
 
 ## With Bunryu
@@ -67,11 +74,13 @@ the SRS it forwards to shares the one passphrase, and Bunryu's installer rewrite
 |---|---:|
 | Session table entries | 256 |
 | Listen backlog | 64 |
+| [Readers](../3-operations/1-reliability.md#readers), over all streams (serve mode; [100 on one stream](../3-operations/1-reliability.md#how-many-readers) is what is tested) | 512 |
+| Time a reader may wait for a publisher, and time it may be too slow | 10 s each |
 | Time a connected publisher may send nothing before it is closed | 10 s |
 | Time a status API client gets to send its request, and again to take the reply | 2 s each |
 | Time the [publish hook](../2-usage/1-configuration.md#publish-hook) gets to answer about a new publisher, connection included | 2 s |
 | Time it gets before a downstream [reconnect](../3-operations/1-reliability.md#before-a-reconnect) of a running stream | 1 s |
 | Input listener address family | IPv4 |
 
-Goryu forwards; it does not decode, transcode, or buffer beyond SRT's own
-latency window, so CPU use is low and scales with total bitrate.
+Goryu does not decode, transcode, or buffer beyond SRT's own buffers, so CPU use is low
+and scales with the total bitrate, in serve mode with that of all readers together.

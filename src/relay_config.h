@@ -13,7 +13,7 @@
 typedef struct file_config {
     char input_host[256];
     int input_port;
-    char output_host[256];
+    char output_host[256]; /* "" with a reader_port */
     int output_port;
     int status_port;
     char passphrase[256];
@@ -27,6 +27,9 @@ typedef struct file_config {
      * (also without the key) for no hook. Its path and query may hold a token, so it is
      * never logged. */
     char publish_hook[1024];
+    /* The optional key "reader_port": the relay serves its streams to SRT readers on this
+     * port instead of forwarding them, and the output keys must be absent. 0 without it. */
+    int reader_port;
     /* Keys in the file that Goryu does not know. They are ignored, but a typo in
      * an optional key (an "output_passphrase" that is not spelled so) changes what
      * the relay does, so the count and the first name (never a value) are kept for
@@ -64,10 +67,10 @@ void scrub_uri_passphrase(char *uri);
  * "output_passphrase") and states the length, never the passphrase. */
 int check_passphrase(const char *key, const char *passphrase, char *err, size_t err_sz);
 
-/* Parses the flat JSON object that goryu.json holds: six required keys and the
- * optional output_passphrase and publish_hook. Returns 0, or
- * -1 with a one-line reason in err (when err is not NULL). The reason names the
- * offending key, never a value, so it is safe to log. */
+/* Parses the flat JSON object that goryu.json holds: six required keys and the optional
+ * output_passphrase and publish_hook, or a reader_port in place of the output keys.
+ * Returns 0, or -1 with a one-line reason in err (when err is not NULL). The reason names
+ * the offending key, never a value, so it is safe to log. */
 int parse_config_json(const char *json, file_config_t *cfg, char *err, size_t err_sz);
 int load_config_file(const char *path, file_config_t *cfg, char *err, size_t err_sz);
 

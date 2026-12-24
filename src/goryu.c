@@ -13,6 +13,9 @@
  *   goryu <config.json>
  *   goryu <srt-input-uri> <srt-output-uri>
  *
+ * With "reader_port" in place of the output keys it serves the payload to local SRT
+ * readers instead of forwarding it.
+ *
  * Example JSON:
  *   {
  *     "input_host": "0.0.0.0",
@@ -43,6 +46,7 @@
 #include "log.h"
 #include "net.h"
 #include "publish_hook.h"
+#include "reader_server.h"
 #include "relay_config.h"
 #include "relay_options.h"
 #include "runtime.h"
@@ -136,14 +140,17 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
 }
 
 /* Stops the relay, in the order that matters: ask everything to stop, close the
- * listener so no session starts, close every session's sockets and wait for the
- * session threads, then join the status thread and release libsrt. ep is -1 when no
- * epoll was created. Every way out of main after the listener is open goes through
- * here, so the order is written once. */
-static void shutdown_relay(SRTSOCKET srv, int ep, int status_thread_started, pthread_t status_tid) {
+ * listener so no session starts, wait for the reader thread, which closes the readers
+ * and their listener (sessions may still be sending), close every session's sockets and
+ * wait for the session threads, then join the status thread and release libsrt. ep is -1
+ * when no epoll was created. Every way out of main after the listener is open goes
+ * through here, so the order is written once. */
+static void shutdown_relay(SRTSOCKET srv, int ep, int serving, int status_thread_started,
+                           pthread_t status_tid) {
     relay_request_stop();
     if (ep >= 0) srt_epoll_release(ep);
     srt_close(srv);
+    if (serving) reader_server_join();
     tracker_close_all();
     tracker_wait_all();
     if (status_thread_started) pthread_join(status_tid, NULL);
@@ -193,11 +200,12 @@ int main(int argc, char *argv[]) {
                    opts.status_port);
     }
 
+    int serving = opts.reader_port != 0;
     output_target_t target;
     memset(&target, 0, sizeof target);
     snprintf(target.out_query, sizeof target.out_query, "%s", opts.out_query);
-    if (resolve_output_addr(opts.out_host, opts.out_port, &target.out_addr, &target.out_addrlen) <
-        0) {
+    if (!serving && resolve_output_addr(opts.out_host, opts.out_port, &target.out_addr,
+                                        &target.out_addrlen) < 0) {
         return 1;
     }
 
@@ -238,12 +246,23 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d) -> %s\n", opts.in_host,
-               opts.in_port, LISTEN_BACKLOG, opts.out_uri_redacted);
+    if (serving) {
+        if (reader_server_start(opts.reader_port) != 0) {
+            srt_close(srv);
+            srt_cleanup();
+            return 1;
+        }
+        relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d), serving readers on "
+                   "127.0.0.1:%d\n",
+                   opts.in_host, opts.in_port, LISTEN_BACKLOG, opts.reader_port);
+    } else {
+        relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d) -> %s\n", opts.in_host,
+                   opts.in_port, LISTEN_BACKLOG, opts.out_uri_redacted);
+    }
 
     pthread_t status_tid;
     int status_thread_started =
-        status_server_start(opts.status_port, started_at_ms, &status_tid) == 0;
+        status_server_start(opts.status_port, started_at_ms, serving, &status_tid) == 0;
     if (!status_thread_started) {
         set_last_errorf("pthread_create(status) failed");
         relay_logf("pthread_create(status) failed\n");
@@ -253,19 +272,19 @@ int main(int argc, char *argv[]) {
     if (ep < 0) {
         set_last_errorf("srt_epoll_create: %s", srt_getlasterror_str());
         relay_logf("srt_epoll_create: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, -1, status_thread_started, status_tid);
+        shutdown_relay(srv, -1, serving, status_thread_started, status_tid);
         return 1;
     }
     int ep_events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
     if (srt_epoll_add_usock(ep, srv, &ep_events) == SRT_ERROR) {
         set_last_errorf("srt_epoll_add_usock: %s", srt_getlasterror_str());
         relay_logf("srt_epoll_add_usock: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, ep, status_thread_started, status_tid);
+        shutdown_relay(srv, ep, serving, status_thread_started, status_tid);
         return 1;
     }
 
-    accept_loop(srv, ep, &target, &hook);
+    accept_loop(srv, ep, serving ? NULL : &target, &hook);
 
-    shutdown_relay(srv, ep, status_thread_started, status_tid);
+    shutdown_relay(srv, ep, serving, status_thread_started, status_tid);
     return 0;
 }

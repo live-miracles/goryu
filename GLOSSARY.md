@@ -1,6 +1,6 @@
 # Goryu
 
-Goryu is an SRT relay that accepts a publisher's connection, bonded or plain, on one listener and forwards one clean MPEG-TS stream to a downstream SRT server under the same streamid. It exists because most SRT servers cannot accept a bonded group.
+Goryu accepts a publisher's SRT connection, bonded or plain, on one listener and passes on one clean MPEG-TS stream: it either forwards it to a downstream SRT server under the same streamid, or serves it to readers on its own host. It exists because most SRT servers cannot accept a bonded group.
 
 ## Language
 
@@ -11,7 +11,7 @@ The SRT caller that sends a stream to Goryu, over one plain connection or a bond
 _Avoid_: sender, source
 
 **Streamid**:
-The label a publisher sets on its connection. Goryu uses it to identify the stream and copies it onto the output.
+The label a publisher sets on its connection. Goryu uses it to identify the stream. In forward mode it copies it onto the output; in serve mode a reader sets the same one to ask for the stream.
 _Avoid_: stream name, path
 
 **Stream**:
@@ -19,7 +19,7 @@ One publication, identified by its streamid. At most one stream per streamid is 
 _Avoid_: channel, feed
 
 **Session**:
-One accepted publisher connection in Goryu, from accept until it ends. A session with a streamid holds that stream; a session with an empty streamid still forwards but has no stream, and a refused publisher or a rejected duplicate never gets one.
+One accepted publisher connection in Goryu, from accept until it ends. A session with a streamid holds that stream; a session with an empty streamid has no stream (it is still forwarded, and in serve mode it is refused), and a refused publisher or a rejected duplicate never gets one.
 _Avoid_: connection, client, worker
 
 **Slot**:
@@ -29,11 +29,24 @@ A session's place in the session table, from accept until it releases it. The tr
 A session's side facing the publisher: one plain connection or one bonded group.
 
 **Output**:
-A session's connection to the downstream, made under the same streamid as the input.
+A session's connection to the downstream, made under the same streamid as the input. In serve mode a session has none.
 
 **Downstream**:
-The SRT server a session's output connects to.
+The SRT server a session's output connects to. A reader is not one: it connects to Goryu.
 _Avoid_: destination, upstream, sink
+
+**Forward mode**:
+Goryu sends every stream to a downstream. A process is in this mode or in serve mode, never both.
+
+**Serve mode**:
+Goryu hands its streams to readers instead of a downstream. Set with `reader_port`.
+
+**Reader**:
+A local SRT caller that pulls one stream from Goryu in serve mode, by its streamid. It is **waiting** while its stream has no publisher. A program that opens three connections is three readers.
+_Avoid_: player, puller, client, subscriber
+
+**Too slow**:
+Describes a reader that keeps losing packets because it does not take them in time. After 10 s of it the reader is closed; see [ADR 0021](docs/adr/0021-serve-readers-as-an-alternative-to-forwarding.md).
 
 ### Bonding
 
@@ -84,7 +97,7 @@ _Avoid_: auth hook, webhook, callback
 A new publisher the publish hook did not allow, or could not be asked about. Its session ends without a stream. A running session is not one: before a reconnect only a `403` ends it (`reason=hook_refused`), and a hook that cannot be asked lets it go on. Nor is a refused publisher a rejected duplicate, which loses to an active stream, or a rejected handshake, which never becomes a session.
 
 **Status API**:
-The loopback-only JSON endpoint that reports every active stream, its legs and its output.
+The loopback-only JSON endpoint that reports every active stream, its legs, and its output or its readers.
 
 **Bunryu**:
 The media server product that runs Goryu as its bonded-SRT ingress, generates `goryu.json` and polls the status API.

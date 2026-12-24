@@ -14,6 +14,7 @@
 
 #include "log.h"
 #include "ratelimit.h"
+#include "readers.h"
 #include "relay_common.h"
 #include "runtime.h"
 #include "status_json.h"
@@ -34,6 +35,7 @@
 
 static int g_status_port = 8081;
 static long long g_started_at_ms = 0;
+static int g_serving = 0;
 
 /* Returns 0 when the whole response was sent, -1 when it was not (the client
  * stopped reading, or the connection failed). The response is built in memory first
@@ -45,10 +47,12 @@ static int write_status_response(int client_fd) {
      * request overflowed it and crashed the relay. Only the status thread calls this, one
      * client at a time, so the buffer is not shared. */
     static relay_stream_state_t states[MAX_ACTIVE_SESSIONS];
+    static reader_status_t readers[MAX_READERS]; /* the same: about 300 KB */
     char last_error[LAST_ERROR_MAX];
     long long updated_at_ms = wall_ms();
 
     stream_state_snapshot(states, last_error, sizeof last_error);
+    int reader_count = g_serving ? readers_snapshot(readers) : 0;
 
     char *body = NULL;
     size_t body_len = 0;
@@ -68,6 +72,9 @@ static int write_status_response(int client_fd) {
         .updated_at_ms = updated_at_ms,
         .last_error = last_error,
         .states = states,
+        .serving = g_serving,
+        .readers = readers,
+        .reader_count = reader_count,
     };
     status_json_write(f, &snap);
     if (fclose(f) != 0) {
@@ -156,8 +163,9 @@ static void *status_http_main(void *arg) {
     return NULL;
 }
 
-int status_server_start(int port, long long started_at_ms, pthread_t *tid) {
+int status_server_start(int port, long long started_at_ms, int serving, pthread_t *tid) {
     g_status_port = port;
     g_started_at_ms = started_at_ms;
+    g_serving = serving;
     return pthread_create(tid, NULL, status_http_main, NULL) == 0 ? 0 : -1;
 }

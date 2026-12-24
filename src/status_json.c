@@ -1,5 +1,7 @@
 #include "status_json.h"
 
+#include <string.h>
+
 #include "json_out.h"
 #include "relay_common.h"
 #include "telemetry.h"
@@ -17,7 +19,77 @@ static const char *member_state_str(leg_member_state_t state) {
     }
 }
 
+static void write_output(FILE *f, const relay_stream_state_t *s) {
+    fputc('{', f);
+    int outf = 1;
+    const srt_counters_t *out = &s->output;
+    int out_extra = output_extra_reportable(s);
+    json_ll(f, &outf, "sentPacketsTotal", out->sent_total);
+    json_int(f, &outf, "sendLossTotal", out->send_loss_total);
+    json_int(f, &outf, "sendDropTotal", out->send_drop_total);
+    json_int(f, &outf, "retransTotal", out->send_retrans_total);
+    json_dbl_opt(f, &outf, "rttMs", output_rtt_reportable(s), out->rtt_ms);
+    json_int_opt(f, &outf, "latencyMs", output_latency_reportable(s), out->tsbpd_delay_ms);
+    json_dbl_opt(f, &outf, "bandwidthMbps", out_extra, out->bandwidth_mbps);
+    json_dbl_opt(f, &outf, "sendRateMbps", out_extra, out->send_rate_mbps);
+    json_int_opt(f, &outf, "undecryptTotal", out_extra, out->undecrypt_total);
+    json_int_opt(f, &outf, "sndBufMs", out_extra, out->snd_buf_ms);
+    fputc('}', f);
+}
+
+/* One reader, as an item of an array. Under a stream its streamid is not repeated. */
+static void write_reader(FILE *f, int *first, const reader_status_t *r, int with_streamid) {
+    fputs(*first ? "{" : ",{", f);
+    *first = 0;
+    int rf = 1;
+    if (with_streamid) json_str(f, &rf, "streamId", r->streamid);
+    json_int(f, &rf, "port", r->port);
+    json_ll(f, &rf, "connectedAt", r->connected_at_ms);
+    json_ll(f, &rf, "bytesSent", r->bytes_sent);
+    json_ll(f, &rf, "packetsDropped", r->packets_dropped);
+    fputc('}', f);
+}
+
+/* Which readers go under which stream, as a list per slot, so each reader is looked up once
+ * and is listed in exactly one place: the two tables are copied at different moments. */
+typedef struct reader_lists {
+    int of_stream[MAX_ACTIVE_SESSIONS]; /* the first reader of the slot's stream, or -1 */
+    int waiting;                        /* the first reader without a stream, or -1 */
+    int next[MAX_READERS];
+} reader_lists_t;
+
+static void list_readers(reader_lists_t *lists, const status_snapshot_t *snap) {
+    for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
+        lists->of_stream[i] = -1;
+    lists->waiting = -1;
+    /* Backwards, so each list keeps the readers' order. */
+    for (int r = snap->reader_count - 1; r >= 0; --r) {
+        int *head = &lists->waiting;
+        for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i) {
+            if (snap->states[i].streamid[0] &&
+                strcmp(snap->states[i].streamid, snap->readers[r].streamid) == 0) {
+                head = &lists->of_stream[i];
+                break;
+            }
+        }
+        lists->next[r] = *head;
+        *head = r;
+    }
+}
+
+static void write_readers(FILE *f, const status_snapshot_t *snap, const reader_lists_t *lists,
+                          int head, int with_streamid) {
+    fputc('[', f);
+    int first = 1;
+    for (int r = head; r >= 0; r = lists->next[r])
+        write_reader(f, &first, &snap->readers[r], with_streamid);
+    fputc(']', f);
+}
+
 void status_json_write(FILE *f, const status_snapshot_t *snap) {
+    reader_lists_t lists;
+    if (snap->serving) list_readers(&lists, snap);
+
     fputc('{', f);
     int top_first = 1;
     json_ll(f, &top_first, "pid", snap->pid);
@@ -124,27 +196,26 @@ void status_json_write(FILE *f, const status_snapshot_t *snap) {
         fputs("]}", f);
 
         json_key(f, &sf, "output");
-        fputc('{', f);
-        int outf = 1;
-        const srt_counters_t *out = &s->output;
-        int out_extra = output_extra_reportable(s);
-        json_ll(f, &outf, "sentPacketsTotal", out->sent_total);
-        json_int(f, &outf, "sendLossTotal", out->send_loss_total);
-        json_int(f, &outf, "sendDropTotal", out->send_drop_total);
-        json_int(f, &outf, "retransTotal", out->send_retrans_total);
-        json_dbl_opt(f, &outf, "rttMs", output_rtt_reportable(s), out->rtt_ms);
-        json_int_opt(f, &outf, "latencyMs", output_latency_reportable(s), out->tsbpd_delay_ms);
-        json_dbl_opt(f, &outf, "bandwidthMbps", out_extra, out->bandwidth_mbps);
-        json_dbl_opt(f, &outf, "sendRateMbps", out_extra, out->send_rate_mbps);
-        json_int_opt(f, &outf, "undecryptTotal", out_extra, out->undecrypt_total);
-        json_int_opt(f, &outf, "sndBufMs", out_extra, out->snd_buf_ms);
-        fputc('}', f);
+        if (snap->serving) {
+            fputs("null", f);
+        } else {
+            write_output(f, s);
+        }
 
         json_ll(f, &sf, "lastErrorAt", s->last_error_at_ms);
         json_str(f, &sf, "lastError", s->last_error[0] ? s->last_error : NULL);
+        if (snap->serving) {
+            json_key(f, &sf, "readers");
+            write_readers(f, snap, &lists, lists.of_stream[i], 0);
+        }
         fputc('}', f);
     }
     fputc(']', f);
+
+    if (snap->serving) {
+        json_key(f, &top_first, "waitingReaders");
+        write_readers(f, snap, &lists, lists.waiting, 1);
+    }
 
     fputs("}\n", f);
 }

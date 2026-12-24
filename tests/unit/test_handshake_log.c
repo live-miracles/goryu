@@ -198,6 +198,25 @@ static void test_a_peer_of_another_family_does_not_crash(void) {
     CHECK_STR(take_log(), "Rejected handshake peer=:0 reason=passphrase streamid=x\n");
 }
 
+static void test_a_refusal_by_the_callback_is_logged_once_under_the_same_window(void) {
+    take_log();
+    g_now = 300000;
+    hook(500, "127.0.0.1", 40200, "camera1/main");
+    handshake_log_refused("group");
+    handshake_log_refused("group");
+    CHECK_STR(take_log(),
+              "Rejected handshake peer=127.0.0.1:40200 reason=group streamid=camera1/main\n");
+
+    for (int i = 0; i < HANDSHAKE_LOG_MAX_PER_WINDOW + 3; ++i) {
+        hook(501 + i, "127.0.0.1", 1, "flood");
+        handshake_log_refused("group");
+    }
+    CHECK(lines(take_log()) == HANDSHAKE_LOG_MAX_PER_WINDOW - 1);
+    g_now += HANDSHAKE_LOG_WINDOW_MS + 1;
+    handshake_log_tick();
+    CHECK_STR(take_log(), "Rejected handshake: 4 more suppressed in the last 1 s (rate limit)\n");
+}
+
 int main(void) {
     test_the_reason_is_read_from_libsrts_message();
     test_a_wrong_passphrase_is_logged_with_peer_and_streamid();
@@ -210,5 +229,6 @@ int main(void) {
     test_a_flood_is_bounded_and_summarised();
     test_a_libsrt_line_also_reports_a_finished_window();
     test_a_peer_of_another_family_does_not_crash();
+    test_a_refusal_by_the_callback_is_logged_once_under_the_same_window();
     TEST_SUMMARY("test_handshake_log");
 }

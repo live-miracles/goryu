@@ -1,7 +1,8 @@
 # Architecture
 
 Goryu is one C process on top of libsrt, split into the
-small modules listed [below](#modules). It has three kinds of thread.
+small modules listed [below](#modules). It has three kinds of thread, and a fourth when it
+serves readers.
 
 ## Threads
 
@@ -10,10 +11,18 @@ small modules listed [below](#modules). It has three kinds of thread.
   joining an existing group in the background, spawns a session thread tracked
   in a fixed-size session table (256 entries).
 - **Session threads.** One per accepted stream. Each reads the deduplicated
-  payload off the group socket with `srt_recvmsg2`, writes it downstream with
-  `srt_sendmsg2`, and samples SRT statistics (below).
+  payload off the group socket with `srt_recvmsg2`, writes it downstream, or to each of its
+  readers, with `srt_sendmsg2`, and samples SRT statistics (below).
 - **Status HTTP thread.** Serves the [status API](1-status-api.md), one client at a time with a 2 s limit for each, on a
   loopback-only port.
+- **Reader thread** (only with a `reader_port`). Accepts readers, looks at each twice a second
+  (gone, waited too long, too slow) and is the only thread that closes one. The packets are sent
+  by the publisher's session thread; there is no thread or queue per reader. The same look reads
+  each reader's counters for the status API.
+
+libsrt has threads of its own, among them one that sends for each UDP port. All readers are on
+one port, so that thread limits [how many](../3-operations/1-reliability.md#how-many-readers)
+Goryu can serve.
 
 ## Modules
 
@@ -25,6 +34,8 @@ small modules listed [below](#modules). It has three kinds of thread.
 | `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid (the connection's, else the downstream URI's), bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
 | `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, and whether a running session may reconnect, under one deadline for connect, send and reply, and logs a refusal or a failure. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
+| `readers.c` | Serve mode's [readers](../3-operations/1-reliability.md#readers): the reader table, who is fed by which session, the waiting and slow limits, the log lines. Runs without libsrt through a small transport ([ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md)) |
+| `reader_server.c` | The libsrt side of it: the loopback listener, the reader thread and the transport |
 | `tracker.c` | A session's place in the relay: its slot, its sockets (so one thread can close another's and the sampler never reads a closed socket), the streamid it holds, the duplicate-publisher wait and takeover, and the one release every session ends with |
 | `stream_state.c` | The shared, mutex-protected telemetry per stream, at the session's slot (begun and ended by the tracker); the process-level `lastError` |
 | `stats.c` | The libsrt side of telemetry: reads a session's counters into a plain sample and applies no rule |
@@ -49,6 +60,15 @@ stream state's while holding its own and never the other way round. The stats sa
 holds a per-slot sampling gate while it calls libsrt, after checking the sockets under
 the tracker lock; socket takers acquire the gate before the tracker lock.
 
+The reader table (512 slots) is separate from both. A session feeds readers only while it holds
+the streamid in the tracker, so no reader is fed by two sessions, and it takes no other module's
+lock while holding one of these: a gate per slot, held for one non-blocking send, and the table
+lock, which is never held across a libsrt call. The order is gate, then table. The reader thread
+takes a reader out of its slot with both held and closes the socket after releasing them, so a
+send never meets a closed socket and never waits for a close. When a send fails, the session
+only marks the reader. The status thread copies the table under the table lock alone.
+`readers.h` has the details.
+
 ## Listener
 
 A single SRT socket is bound with `SRTO_GROUPCONNECT=1` (`mode=listener`,
@@ -65,15 +85,18 @@ The caller's `streamid` is read off the accepted socket. With a
 that streamid first and ends if the answer is not `200`, or if the publisher left or
 shutdown began meanwhile: after accept, so libsrt's receiving thread never waits for it, and
 before the claim. The streamid is then used as the key of a
-shared per-stream state slot. It is also copied onto the outgoing connection,
+shared per-stream state slot. In forward mode it is also copied onto the outgoing connection,
 so one listener multiplexes many streams to distinct downstream streamids. A
 second publisher on an already-active streamid is either rejected or takes over
 a stale session; see
 [duplicate publishers](../3-operations/1-reliability.md#duplicate-publishers).
 
+A session that serves has no output: it sends each packet to the readers whose streamid is its
+own, and ends without the retry and reconnect rules below.
+
 ## Forwarding and retry
 
-Each session reads from the group socket and writes to its own downstream
+In forward mode each session reads from the group socket and writes to its own downstream
 connection. If the downstream is unreachable or rejects the publish, the session
 retries with backoff in the background without dropping the encoder's input
 connection; see [Reliability](../3-operations/1-reliability.md#downstream-retry).
@@ -108,7 +131,7 @@ A per-session sampler (`update_stream_srt_counters`, rate-limited to once per
 second per session) reads libsrt's counters under its slot's sampling gate into a plain sample.
 `telemetry_apply` then turns the sample into the stream's state under the stream
 state's lock, and the status thread copies that state and writes the JSON from the
-copy. The sampler runs on the session thread itself, so the status thread
+copy; in serve mode it copies the readers too, as the reader thread last sampled them. The sampler runs on the session thread itself, so the status thread
 never touches libsrt, and the rules in the middle need no libsrt to be tested. Group-level `srt_bstats` leaves several fields empty for a
 bonded group, which is why the status API reports some values per leg only and
 derives the input latency from the legs; see the

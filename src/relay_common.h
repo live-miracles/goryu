@@ -6,6 +6,12 @@
 /* Session table size. The same slot index identifies a session in the tracker
  * (sockets, streamid) and in the stream state (telemetry). */
 #define MAX_ACTIVE_SESSIONS 256
+/* Readers in serve mode, over all streams. A large event needs at least 100 on one stream;
+ * the rest is headroom for several pipelines on one server. They have a table of their own, so
+ * they never use up the room for publishers (live-miracles/bunryu#62). */
+#define MAX_READERS 512
+/* libsrt's longest streamid. */
+#define STREAMID_MAX 512
 #define MAX_GROUP_MEMBERS 16
 #define LAST_ERROR_MAX 512
 

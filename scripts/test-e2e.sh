@@ -9,9 +9,11 @@
 # scripts/build-local.sh makes; E2E_SKIP_BONDED=1 skips the bonded scenarios.
 # tests/e2e/closing_sink.c, a downstream that accepts the handshake and then drops
 # the connection, and tests/e2e/hook_server.c, a publish hook whose answer a scenario can
-# change, are built the same way.
+# change, are built the same way, and so is tests/e2e/reader_client.c, which opens many
+# readers on a relay in serve mode and checks what each one receives.
 #
-#   bash scripts/test-e2e.sh [scenario ...]    (default: all)
+#   bash scripts/test-e2e.sh [scenario ...]    (default: all but the load test, which
+#                                               scripts/test-load.sh runs)
 #
 # Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the programs in tests/e2e/.
 # GORYU_PATH, GORYU_LIB_DIR, BONDED_CALLER_PATH and E2E_BASE_PORT override the binary,
@@ -29,6 +31,7 @@ BONDED="${BONDED_CALLER_PATH:-$REPO_DIR/objs/bonded-caller}"
 JOBS="${E2E_JOBS:-1}"
 CLOSING_SINK="$REPO_DIR/objs/closing-sink"
 HOOK_SERVER="$REPO_DIR/objs/hook-server"
+READER_CLIENT="$REPO_DIR/objs/reader-client"
 
 for tool in ffmpeg curl jq ss; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: $tool is required" >&2; exit 2; }
@@ -214,7 +217,11 @@ log_has() { grep -q -- "$1" "$2"; }
 log_has_rejection() { grep -E -q -- "Rejected handshake peer=127\\.0\\.0\\.[12]:[0-9]+ $1 $2\$" "$3"; }
 log_lacks() { ! grep -q -- "$1" "$2"; }
 # The time of the first line that matches, in ms.
-log_time_ms() { date -d "$(grep -m1 -- "$1" "$2" | sed 's/^\[\([^]]*\)\].*/\1/')" +%s%3N; }
+# Milliseconds from %N, not %3N: uutils' date does not pad that one, so .039 reads as 390.
+log_time_ms() {
+    local ns; ns="$(date -d "$(grep -m1 -- "$1" "$2" | sed 's/^\[\([^]]*\)\].*/\1/')" +%s%N)"
+    echo $((ns / 1000000))
+}
 # log_gap_at_most <ms> <first pattern> <second pattern> <log>
 log_gap_at_most() {
     local gap=$(($(log_time_ms "$3" "$4") - $(log_time_ms "$2" "$4")))
@@ -232,7 +239,8 @@ exited_within() { # exited_within <pid> <seconds>
 # with the image that scripts/build-local.sh makes.
 build_test_tool() {
     local name="$1" source="$REPO_DIR/tests/e2e/${1//-/_}.c"
-    [[ -x "$REPO_DIR/objs/$name" && "$REPO_DIR/objs/$name" -nt "$source" ]] && return 0
+    [[ -x "$REPO_DIR/objs/$name" && "$REPO_DIR/objs/$name" -nt "$source" &&
+        "$REPO_DIR/objs/$name" -nt "$REPO_DIR/tests/e2e/numbered_ts.h" ]] && return 0
     command -v docker >/dev/null 2>&1 || { echo "  (docker is needed to build $name)"; return 1; }
     local image="goryu-dev:${SRT_TAG:-$(sed -n 's/^ARG SRT_TAG=//p' "$REPO_DIR/scripts/goryu.Dockerfile")}"
     docker image inspect "$image" >/dev/null 2>&1 || { echo "  (image $image is missing: run scripts/build-local.sh)"; return 1; }
@@ -339,8 +347,23 @@ a publish_hook that is not http|{$six,"publish_hook":"https://127.0.0.1/"}
 a publish_hook with a bad port|{$six,"publish_hook":"http://127.0.0.1:65536/"}
 a publish_hook with userinfo|{$six,"publish_hook":"http://user:pw@127.0.0.1/"}
 a publish_hook host that does not resolve|{$six,"publish_hook":"http://$(printf 'h%.0s' $(seq 1 70)).invalid/"}
+reader_port and the output keys|{$six,"reader_port":$((OUT + 5))}
+reader_port and output_passphrase|{"input_host":"127.0.0.1","input_port":$IN,"status_port":$STATUS,"passphrase":"","reader_port":$OUT,"output_passphrase":""}
+neither reader_port nor the output keys|{"input_host":"127.0.0.1","input_port":$IN,"status_port":$STATUS,"passphrase":""}
+a reader_port equal to input_port|{"input_host":"127.0.0.1","input_port":$IN,"status_port":$STATUS,"passphrase":"","reader_port":$IN}
 a missing comma|{"input_host":"127.0.0.1" "input_port":$IN,"output_host":"127.0.0.1","output_port":$OUT,"status_port":$STATUS,"passphrase":""}
 EOF
+    check "both modes at once are named in the error" log_has \
+        '"reader_port" (serve readers) cannot be combined with "output_host"' "$WORK/bad-reader_port and the output keys.log"
+    check "and so is neither" log_has \
+        'needs "output_host" and "output_port" to forward, or "reader_port" to serve readers' \
+        "$WORK/bad-neither reader_port nor the output keys.log"
+    printf '{"input_host":"127.0.0.1","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d}\n' "$IN" "$STATUS" "$OUT" >"$WORK/busy.json"
+    python3 -c "import socket,time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', $OUT)); time.sleep(20)" &
+    PIDS+=("$!")
+    wait_for 5 sink_listening
+    check "a reader port that is taken stops the relay" bash -c \
+        "LD_LIBRARY_PATH='$LIB_DIR' timeout 5 '$BIN' '$WORK/busy.json' >'$WORK/busy.log' 2>&1; [ \$? -eq 1 ] && grep -q 'reader port: srt_bind' '$WORK/busy.log'"
 }
 
 # An optional key with a typo is ignored, which changes what the relay does (here the
@@ -1162,13 +1185,630 @@ scenario_hook_reconnect_shutdown() {
     check "without a connect after the answer (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
 }
 
+# --- serve mode -------------------------------------------------------------
+
+# In these scenarios the relay has a reader_port (OUT) instead of a downstream. The
+# publisher sends a numbered stream and tests/e2e/reader_client.c says what each reader got.
+
+write_serve_config() { # write_serve_config <file> [<more keys, starting with a comma>]
+    printf '{"input_host":"0.0.0.0","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d%s}\n' \
+        "$IN" "$STATUS" "$OUT" "${2:-}" >"$1"
+}
+
+# start_readers <name> <streamid> [reader_client options...]: sets READER_PID; the report is
+# $WORK/<name>.json. Waits until every connection has been tried.
+start_readers() {
+    local name="$1" sid="$2"; shift 2
+    LD_LIBRARY_PATH="$LIB_DIR" "$READER_CLIENT" --port "$OUT" --streamid "$sid" --report "$WORK/$name.json" "$@" \
+        >>"$WORK/reader.log" 2>&1 &
+    READER_PID=$!
+    PIDS+=("$READER_PID")
+    wait_for 30 test -s "$WORK/$name.json" || echo "start_readers: no report from $name after 30 s" >&2
+}
+
+# start_numbered <plain|bonded> <streamid> <messages> [bonded_caller options...]; sets PUB_PID.
+# NUMBERED_RATE is in kbit/s: at 2000, 100 messages take about 0.3 s.
+start_numbered() {
+    local type=broadcast sid="$2" messages="$3"
+    [[ "$1" == plain ]] && type=plain
+    shift 3
+    LD_LIBRARY_PATH="$LIB_DIR" "$BONDED" --port "$IN" --streamid "$sid" --type "$type" \
+        --sequence "${NUMBERED_RATE:-2000}" --messages "$messages" "$@" </dev/null >>"$WORK/bonded.log" 2>&1 &
+    PUB_PID=$!
+    PIDS+=("$PUB_PID")
+}
+
+# readers_are <name> <jq condition on one reader>: true for every reader of the report
+readers_are() {
+    jq -e "length > 0 and all(.[]; $2)" "$WORK/$1.json" && return 0
+    jq -c "[.[] | select(($2) | not)][:2][]" "$WORK/$1.json" >&2
+    return 1
+}
+WHOLE='.missing == 0 and .disordered == 0 and .bad == 0'
+log_count_is() { # log_count_is <n> <pattern> <log>
+    local n; n="$(grep -c -- "$2" "$3")"
+    echo "count=$n" >&2
+    [[ "$n" == "$1" ]]
+}
+
+# Every reader in the status, under its stream or waiting.
+ALL_READERS='[.streamStates[].readers[], .waitingReaders[]]'
+# listed <name> <jq expression>: over the status entries of the readers in that report. A
+# report's readers share a port, up to 32 to each.
+listed() {
+    local port; port="$(jq '.[0].port' "$WORK/$1.json")" || return 1
+    status | jq -e --argjson port "$port" "$ALL_READERS | map(select(.port == \$port)) | $2"
+}
+# total <name> <field>: that field, summed over the report's readers.
+total() { listed "$1" "map(.$2) | add // 0"; }
+grows() { # grows <name> <field>
+    local a b
+    a="$(total "$1" "$2")" || return 1
+    sleep 1.5
+    b="$(total "$1" "$2")" || return 1
+    echo "$2 of $1: $a, then $b" >&2
+    ((b > a))
+}
+stands_still() { # stands_still <name> <field>: above 0 and not growing
+    local a b
+    a="$(total "$1" "$2")" || return 1
+    sleep 2.5
+    b="$(total "$1" "$2")" || return 1
+    echo "$2 of $1: $a, then $b" >&2
+    ((a > 0 && b == a))
+}
+# The payload of messages 0 to n-1 of the numbered stream (tests/e2e/numbered_ts.h).
+numbered_bytes() { local n="$1" r=$(($1 % 7)); echo $((188 * (n / 7 * 28 + r * (r + 1) / 2))); }
+
+serve_basics() { # serve_basics <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    check "the log says where readers are served" log_has "serving readers on 127.0.0.1:$OUT" "$WORK/g.log"
+    start_readers early demo/key --count 5
+    start_readers other demo/other --count 1
+    check "readers that connect first are logged as waiting" log_count_is 5 \
+        "Reader joined peer=127.0.0.1:[0-9]* publisher=no streamid=demo/key\$" "$WORK/g.log"
+    start_numbered "$1" demo/key 3000
+    local pub="$PUB_PID"
+    start_numbered plain demo/other 1500
+    check "the publisher's stream is active" wait_for 5 active demo/key
+    check "its input is reported as $1" field_is demo/key .input.bonded "$([[ "$1" == bonded ]] && echo true || echo false)"
+    sleep 1 # past the publisher's latency, so that messages have gone out
+    start_readers late demo/key --count 3
+    check "a reader that joins a live stream is logged so" log_count_is 3 \
+        "Reader joined peer=127.0.0.1:[0-9]* publisher=yes streamid=demo/key\$" "$WORK/g.log"
+    check "the stream lists its 8 readers" field_is demo/key '.readers | length' 8
+    check "the other stream its own" field_is demo/other '.readers | length' 1
+    check "none is waiting" status_has '.waitingReaders == []'
+    check "a serving stream has nothing to say about a downstream" status_has \
+        '.streamStates | all(.outputConnected == false and .retryFailures == 0 and .forwardedPackets == 0
+            and .forwardedBytes == 0 and .lastPacketAt == 0 and .output == null)'
+    check "a reader has a port, a time and what it was sent" wait_for 3 listed late \
+        'length == 3 and all(.port > 0 and .connectedAt > 1700000000000 and .bytesSent > 0 and .packetsDropped == 0)'
+    check "the bytes of a healthy reader grow" grows early bytesSent
+    check "the publisher sends all 3000 messages" exited_within "$pub" 30
+    sleep 0.5 # the readers' own latency, and the report's interval
+    check "readers that were there first got every message, whole and in order" \
+        readers_are early "$WHOLE and .messages == 3000 and .first == 0 and .last == 2999"
+    check "late readers got every message from when they joined" \
+        readers_are late "$WHOLE and .first > 0 and .last == 2999 and .messages == 3000 - .first"
+    check "the other stream's reader got its own publisher only" \
+        readers_are other "$WHOLE and .messages == 1500 and .publishers == 1"
+    check "the publisher's close line counts what it sent" \
+        log_has "Connection closed .*streamid=demo/key reason=input_disconnected .*packets_received=3000\$" "$WORK/g.log"
+    check "readers stay when the publisher goes" readers_are early '.state == "open"'
+    check "bytesSent is the payload each reader got" listed early \
+        "length == 5 and all(.bytesSent == $(numbered_bytes 3000))"
+    check "and they are listed as waiting" wait_for 8 status_has \
+        '.streamStates == [] and (.waitingReaders | length == 9 and all(.streamId | startswith("demo/")))'
+    check "and are closed 10 s later" wait_for 13 log_count_is 8 \
+        "Reader closed peer=127.0.0.1:[0-9]* reason=no_publisher .*packets_dropped=0 streamid=demo/key\$" "$WORK/g.log"
+    check "and leave the status" status_has '.waitingReaders | all(.streamId != "demo/key")'
+    # The wait begins just before the session writes its close line, so the gap between the
+    # two lines can be some milliseconds under 10 s.
+    check "not sooner" log_gap_between 9900 12000 "Connection closed .*streamid=demo/key" \
+        "Reader closed .*streamid=demo/key" "$WORK/g.log"
+    check "the relay is still running" kill -0 "$GPID"
+}
+log_gap_between() { # log_gap_between <min ms> <max ms> <first pattern> <second pattern> <log>
+    local gap=$(($(log_time_ms "$4" "$5") - $(log_time_ms "$3" "$5")))
+    echo "gap=${gap}ms" >&2
+    ((gap >= $1 && gap <= $2))
+}
+scenario_serve() { ports 46; serve_basics plain; }
+scenario_bonded_serve() { ports 47; serve_basics bonded; }
+
+# Real programs on both ends: what the numbered stream cannot show is that a player's or an
+# encoder's libsrt settings get along with the relay's.
+scenario_serve_ffmpeg() {
+    ports 48
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    ffmpeg -nostdin -hide_banner -loglevel error -i "srt://127.0.0.1:$OUT?mode=caller&transtype=live&streamid=demo/key" \
+        -t 4 -c copy -f mpegts "$WORK/read.ts" >>"$WORK/sink.log" 2>&1 &
+    local reader=$!
+    PIDS+=("$reader")
+    check "an ffmpeg reader waits for the publisher" wait_for 5 log_has "Reader joined .*publisher=no" "$WORK/g.log"
+    PUB_RATE=4M start_pub demo/key
+    check "it records 4 s of the stream" exited_within "$reader" 20
+    check "the recording decodes without an error" bash -c \
+        "out=\$(ffmpeg -nostdin -v error -i '$WORK/read.ts' -f null - 2>&1); echo \"\$out\" >&2; [ -s '$WORK/read.ts' ] && [ -z \"\$out\" ]"
+    check "its end is logged" wait_for 5 log_has "Reader closed .*reason=disconnected .*streamid=demo/key" "$WORK/g.log"
+    check "the publisher is unaffected" active demo/key
+}
+
+scenario_serve_waiting() {
+    ports 49
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers nameless ""
+    check "a reader without a streamid is refused" log_has \
+        "Reader refused peer=127.0.0.1:[0-9]* reason=no_streamid streamid=(empty)\$" "$WORK/g.log"
+    check "and disconnected" wait_for 8 readers_are nameless '.state == "closed" and .messages == 0'
+    start_numbered plain "" 100
+    check "a publisher without a streamid is refused" wait_for 5 log_has \
+        "Publisher refused peer=127.0.0.1:[0-9]* reason=no_streamid\$" "$WORK/g.log"
+    check "and disconnected" exited_within "$PUB_PID" 8
+    check "and has no stream" stream_count_is 0
+    local joined_at=$SECONDS
+    start_readers alone demo/none
+    start_readers patient demo/late
+    start_readers leaver demo/leaver
+    check "waiting readers are listed with their streams" status_has \
+        '[.waitingReaders[].streamId] | sort == ["demo/late", "demo/leaver", "demo/none"]'
+    check "and make no stream" status_has '.activeStreamIds == [] and .streamStates == []'
+    check "with nothing sent" status_has '.waitingReaders | all(.bytesSent == 0 and .packetsDropped == 0 and .port > 0)'
+    kill "$READER_PID"
+    check "a reader that leaves while it waits is noticed" wait_for 7 log_has \
+        "Reader closed .*reason=disconnected .*streamid=demo/leaver" "$WORK/g.log"
+    check "and is no longer listed" status_has '.waitingReaders | all(.streamId != "demo/leaver")'
+    while ((SECONDS - joined_at < 6)); do sleep 0.2; done
+    check "both readers still wait" bash -c "[ \$(jq -s 'add | map(select(.state == \"open\")) | length' '$WORK/alone.json' '$WORK/patient.json') -eq 2 ]"
+    start_numbered plain demo/late 2500
+    check "the reader without a publisher is closed after 10 s" wait_for 8 \
+        readers_are alone '.state == "closed" and .closed_ms >= 9900 and .closed_ms < 12000'
+    check "and the log says why" log_has "Reader closed .*reason=no_publisher .*streamid=demo/none" "$WORK/g.log"
+    check "the publisher that came in time finishes" exited_within "$PUB_PID" 20
+    sleep 0.5
+    check "its reader got all of it, for longer than 10 s after connecting" \
+        readers_are patient "$WHOLE and .state == \"open\" and .messages == 2500 and .first == 0"
+}
+
+serve_reconnect() { # serve_reconnect <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers steady demo/key --count 4
+    start_numbered "$1" demo/key 800
+    check "the first publisher finishes" exited_within "$PUB_PID" 20
+    check "its session ends" wait_for 8 log_has "Connection closed .*streamid=demo/key" "$WORK/g.log"
+    sleep 3
+    start_readers between demo/key --count 2
+    start_numbered "$1" demo/key 800
+    check "the second publisher finishes" exited_within "$PUB_PID" 20
+    sleep 0.5
+    check "the readers stayed and got both runs whole" readers_are steady \
+        "$WHOLE and .state == \"open\" and .publishers == 2 and .late_starts == 0 and .messages == 1600"
+    check "readers that came between the two got the second one whole" readers_are between \
+        "$WHOLE and .state == \"open\" and .publishers == 1 and .late_starts == 0 and .messages == 800"
+    check "no reader was closed" log_lacks "Reader closed" "$WORK/g.log"
+}
+scenario_serve_reconnect() { ports 50; serve_reconnect plain; }
+scenario_bonded_serve_reconnect() { ports 51; serve_reconnect bonded; }
+
+serve_takeover() { # serve_takeover <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers steady demo/key --count 4
+    start_numbered "$1" demo/key 300 --hold 300
+    check "the first publisher's stream reaches its end" wait_for 10 readers_are steady '.last == 299'
+    sleep 1
+    # The newcomer waits until the holder has been silent for 5 s, and sends all the while.
+    start_numbered "$1" demo/key 2500
+    check "the newcomer is accepted and waits" wait_for 5 log_count_is 2 "Accepted $1 SRT source" "$WORK/g.log"
+    start_readers during demo/key --count 2
+    check "each reader is listed once while the publisher is changing" status_has "$ALL_READERS | length == 6"
+    check "the takeover is logged" wait_for 8 log_has "Duplicate publisher takeover for stale streamid=demo/key" "$WORK/g.log"
+    check "and once right after" status_has "$ALL_READERS | length == 6"
+    start_readers just_after demo/key --count 2
+    check "the newcomer finishes" exited_within "$PUB_PID" 20
+    sleep 0.5
+    # A reader fed by both sessions would see the publishers alternate.
+    check "the readers stayed and got both publishers, one after the other" readers_are steady \
+        "$WHOLE and .state == \"open\" and .publishers == 2 and .late_starts == 0 and .messages == 2800"
+    check "readers that came while the publisher was changing got the new one whole" readers_are during \
+        "$WHOLE and .state == \"open\" and .publishers == 1 and .late_starts == 0 and .messages == 2500"
+    check "and so did those that came right after, from when they joined" readers_are just_after \
+        "$WHOLE and .state == \"open\" and .publishers == 1 and .last == 2499"
+    check "no reader was closed" log_lacks "Reader closed" "$WORK/g.log"
+}
+scenario_serve_takeover() { ports 52; serve_takeover plain; }
+scenario_bonded_serve_takeover() { ports 53; serve_takeover bonded; }
+
+# An encoder that stops for a moment. libsrt 1.5.6 can miss that a group's last packets are
+# due, and nothing wakes it while no new ones come (INPUT_RECV_TIMEOUT_MS in src/input.h). It
+# misses about one pause in thirty, hence many streams and many pauses.
+serve_pauses() { # serve_pauses <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    local i pubs=()
+    for i in {1..16}; do start_readers "r$i" "demo/$i"; done
+    for i in {1..16}; do
+        start_numbered "$1" "demo/$i" 1500 --burst 100 --pause 1.3
+        pubs+=("$PUB_PID")
+    done
+    check "the publishers finish" wait_for 50 bash -c "! kill -0 ${pubs[*]} 2>/dev/null"
+    sleep 0.5
+    jq -s add "$WORK"/r{1..16}.json >"$WORK/all.json"
+    check "every reader got every message, up to the last" \
+        readers_are all "$WHOLE and .messages == 1500 and .last == 1499"
+    # The two latencies are about 0.4 s; a missed wakeup used to add a second.
+    check "and none was held up" readers_are all '.max_delay_ms < 1000'
+}
+scenario_serve_pauses() { ports 63; serve_pauses plain; }
+scenario_bonded_serve_pauses() { ports 64; serve_pauses bonded; }
+
+# Three ways to stop reading. A process that is stopped answers nothing, and libsrt drops its
+# connection after 5 s. One that runs but does not read keeps its connection: its own buffer
+# fills, then the relay's, which libsrt keeps at about a second by dropping; or, if the reader
+# turned that off, which fills to 8192 packets and then takes no more.
+serve_frozen() { # serve_frozen <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers healthy demo/key --count 5
+    start_readers stopped demo/key
+    local stopped="$READER_PID"
+    start_readers deaf demo/key --count 2 --freeze 1 --freeze-after 2 --rcvbuf 200000
+    start_readers hoarder demo/key --freeze 1 --rcvbuf 200000 --tlpktdrop 0
+    # 8192 packets in about 6 s
+    NUMBERED_RATE=8000 start_numbered "$1" demo/key 30000
+    sleep 2
+    kill -STOP "$stopped"
+    check "drops of a reader that does not read are counted" wait_for 8 listed deaf 'map(.packetsDropped) | add > 0'
+    check "and go on growing" grows deaf packetsDropped
+    check "as do the bytes of the healthy ones" grows healthy bytesSent
+    check "what libsrt cannot send to a reader that lets nothing be dropped is not counted" \
+        stands_still hoarder bytesSent
+    check "and the healthy readers have no drops" listed healthy 'length == 5 and all(.packetsDropped == 0)'
+    check "the stopped reader is dropped by libsrt" wait_for 12 log_has \
+        "Reader closed .*reason=disconnected .*streamid=demo/key" "$WORK/g.log"
+    check "the reader that does not read is closed as too slow" wait_for 15 log_has \
+        "Reader closed .*reason=too_slow .*packets_dropped=[1-9][0-9]* streamid=demo/key" "$WORK/g.log"
+    check "and so is the one that lets nothing be dropped" wait_for 15 log_count_is 2 "reason=too_slow" "$WORK/g.log"
+    check "neither before 10 s" bash -c \
+        "! grep 'reason=too_slow' '$WORK/g.log' | grep -qE 'duration_ms=[0-9]{1,4} '"
+    check "both were told" wait_for 3 bash -c \
+        "[ \$(jq -s 'add | map(select(.frozen and .state == \"closed\")) | length' '$WORK/deaf.json' '$WORK/hoarder.json') -eq 2 ]"
+    check "the publisher finishes" exited_within "$PUB_PID" 40
+    sleep 0.5
+    check "the other readers lost nothing" readers_are healthy "$WHOLE and .messages == 30000 and .last == 29999"
+    check "and their bytesSent is the payload, no more" wait_for 4 listed healthy \
+        "length == 5 and all(.bytesSent == $(numbered_bytes 30000))"
+    check "and never waited" readers_are healthy '.max_pause_ms < 500'
+    check "a healthy reader in the frozen one's process neither" bash -c \
+        "jq -e '.[1] | .missing == 0 and .messages == 30000' '$WORK/deaf.json'"
+    check "the relay read the publisher without delay" log_has \
+        "Connection closed .*reason=input_disconnected .*packets_received=30000\$" "$WORK/g.log"
+    kill -CONT "$stopped"
+}
+scenario_serve_frozen() { ports 54; serve_frozen plain; }
+scenario_bonded_serve_frozen() { ports 55; serve_frozen bonded; }
+
+# Takes the status a little at a time, as a busy poller would, and counts a stream's readers.
+SLOW_POLLER='
+import json, socket, sys, time
+port, streamid, count = int(sys.argv[1]), sys.argv[2], int(sys.argv[3])
+start = time.monotonic()
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+s.settimeout(2)
+s.connect(("127.0.0.1", port))
+s.sendall(b"GET /status HTTP/1.1\r\n\r\n")
+body = b""
+while chunk := s.recv(2048):
+    body += chunk
+    time.sleep(0.02)
+took = time.monotonic() - start
+status = json.loads(body.split(b"\r\n\r\n", 1)[1])
+readers = [r for e in status["streamStates"] if e["streamId"] == streamid for r in e["readers"]]
+print(f"{len(body)} bytes, {len(readers)} readers, {took:.2f} s", file=sys.stderr)
+sys.exit(0 if len(readers) == count and took < 2 else 1)
+'
+
+scenario_serve_limit() {
+    ports 56
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    local threads_before; threads_before="$(threads "$GPID")"
+    # 10 messages a second: with 512 readers more would starve the
+    # scenarios beside it. The limit is what is tested, not throughput.
+    NUMBERED_RATE=60 start_numbered plain demo/key 0
+    check "a stream is live" wait_for 5 active demo/key
+    start_readers crowd demo/key --count 520 --rcvbuf 200000
+    readers_open() { [[ "$(jq '[.[] | select(.state == "open")] | length' "$WORK/crowd.json")" == "$1" ]]; }
+    # A refusal that crosses the caller's own handshake is lost, and the caller then notices by
+    # libsrt's 5 s idle timeout.
+    check "512 readers are served" wait_for 8 readers_open 512
+    check "a slow poller gets all of them within 2 s" python3 -I -c "$SLOW_POLLER" "$STATUS" demo/key 512
+    check "the next 8 are refused, with a line each" log_count_is 8 \
+        "Reader refused peer=127.0.0.1:[0-9]* reason=limit streamid=demo/key\$" "$WORK/g.log"
+    check "a flood of join lines is cut and counted" wait_for 15 log_has \
+        "Reader joined: [0-9]* more suppressed in the last 10 s (rate limit)" "$WORK/g.log"
+    start_numbered plain demo/more 200
+    check "publishers can still connect" wait_for 5 active demo/more
+    check "every reader is still served in full" readers_are crowd "$WHOLE and (.state == \"closed\" or .messages > 20)"
+    check "readers add no thread of their own (before $threads_before, now $(threads "$GPID"))" \
+        test "$(threads "$GPID")" -le $((threads_before + 6))
+    # A slot is free again once its reader has gone.
+    kill "$READER_PID"
+    wait_for 10 exited_within "$READER_PID" 1
+    sleep 1.5
+    start_readers after demo/key --count 3
+    check "readers are taken again when others have left" wait_for 5 readers_are after "$WHOLE and .messages > 10"
+}
+
+scenario_serve_loopback() {
+    ports 57
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    check "the reader port is bound to 127.0.0.1 and nothing else" bash -c \
+        "[ \"\$(ss -Hlun 'sport = :$OUT' | awk '{print \$4}')\" = '127.0.0.1:$OUT' ]"
+    local address
+    for address in 127.0.0.2 $(ip -4 -o addr show scope global | awk '{sub("/.*", "", $4); print $4; exit}'); do
+        start_readers "from-$address" demo/key --host "$address"
+        check "a reader cannot connect to $address" readers_are "from-$address" '.state == "failed"'
+    done
+    start_readers encrypted demo/key --passphrase "$PASSPHRASE"
+    check "a reader with a passphrase is refused" readers_are encrypted '.state == "failed"'
+    check "and logged" log_has_rejection 'reason=encryption' 'streamid=demo/key' "$WORK/g.log"
+    start_readers group demo/key --group 1
+    check "a group is refused" readers_are group '.state == "failed"'
+    check "and logged" log_has_rejection 'reason=group' 'streamid=demo/key' "$WORK/g.log"
+    check "none of them became a reader" log_lacks "Reader joined" "$WORK/g.log"
+    start_readers local demo/key
+    check "a plain local reader is taken" log_has "Reader joined" "$WORK/g.log"
+}
+
+# libsrt takes a streamid of at most 512 bytes, and a reader of that stream must get it.
+serve_long_streamid() { # serve_long_streamid <plain|bonded>
+    local long_id
+    long_id="$(printf 'x%.0s' $(seq 1 512))"
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers long "$long_id"
+    check "a reader with a 512-byte streamid is taken" log_has "Reader joined .*streamid=$long_id\$" "$WORK/g.log"
+    start_numbered "$1" "$long_id" 100
+    check "its publisher finishes" exited_within "$PUB_PID" 20
+    check "and it got all of it" wait_for 5 readers_are long "$WHOLE and .state == \"open\" and .messages == 100"
+}
+
+scenario_serve_long_streamid() { ports 67; serve_long_streamid plain; }
+scenario_bonded_serve_long_streamid() { ports 68; serve_long_streamid bonded; }
+
+# A publisher that never held the stream feeds nobody.
+scenario_serve_duplicate() {
+    ports 58
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers steady demo/key --count 3
+    start_numbered plain demo/key 3500
+    local holder="$PUB_PID"
+    check "a stream is live" wait_for 5 active demo/key
+    start_numbered bonded demo/key 3500
+    start_readers during demo/key --count 2
+    check "the duplicate is rejected" wait_for 9 log_has "Duplicate publisher rejected for active streamid=demo/key" "$WORK/g.log"
+    check "the holder finishes" exited_within "$holder" 30
+    sleep 0.5
+    check "the readers got the holder's stream only" readers_are steady "$WHOLE and .publishers == 1 and .messages == 3500"
+    check "also those that came while the duplicate waited" readers_are during "$WHOLE and .publishers == 1 and .last == 3499"
+}
+
+scenario_serve_hook() {
+    ports 59
+    write_serve_config "$WORK/c.json" ",\"publish_hook\":\"http://127.0.0.1:$HOOK/ask\""
+    start_hook 403
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers waiting demo/key --count 2
+    check "the hook is not asked about readers" log_lacks demo/key "$WORK/hook.log"
+    start_numbered plain demo/key 400
+    check "the hook refuses the publisher" wait_for 5 log_has "Publisher refused .*status=403 streamid=demo/key" "$WORK/g.log"
+    check "which is disconnected" exited_within "$PUB_PID" 8
+    check "the waiting readers got nothing" readers_are waiting '.messages == 0 and .state == "open"'
+    hook_answers 200
+    start_numbered plain demo/key 400
+    check "a publisher the hook allows finishes" exited_within "$PUB_PID" 15
+    sleep 0.5
+    check "and is served to them" readers_are waiting "$WHOLE and .publishers == 1 and .messages == 400"
+}
+
+serve_shutdown() { # serve_shutdown <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers attached demo/key --count 20
+    start_readers frozen demo/key --freeze 1 --rcvbuf 200000
+    start_readers waiting demo/none --count 20
+    start_numbered "$1" demo/key 0
+    check "readers are being served" wait_for 8 readers_are attached '.messages > 200'
+    kill -TERM "$GPID"
+    check "SIGTERM with readers attached and waiting exits within 6 s" exited_within "$GPID" 6
+    local rc=0
+    wait "$GPID" 2>/dev/null || rc=$?
+    check "and exits with status 0" test "$rc" -eq 0
+    check "every reader is closed and logged" log_count_is 41 "Reader closed .*reason=shutdown" "$WORK/g.log"
+    check "the attached ones were told" wait_for 3 readers_are attached '.state == "closed"'
+    check "and the waiting ones" wait_for 3 readers_are waiting '.state == "closed"'
+}
+scenario_serve_shutdown() { ports 60; serve_shutdown plain; }
+scenario_bonded_serve_shutdown() { ports 61; serve_shutdown bonded; }
+
+scenario_serve_churn() {
+    ports 62
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers steady demo/key --count 3
+    start_numbered plain demo/key 6000
+    check "a stream is live" wait_for 5 active demo/key
+    local fds_before threads_before cycle
+    fds_before="$(open_fds "$GPID")"; threads_before="$(threads "$GPID")"
+    # Half leave politely, half vanish.
+    for cycle in $(seq 1 10); do
+        start_readers "churn$cycle" demo/key --count 9
+        sleep 0.3
+        kill -$((cycle % 2 ? 15 : 9)) "$READER_PID"
+    done
+    check "the publisher finishes" exited_within "$PUB_PID" 40
+    sleep 0.5
+    check "readers that stayed lost nothing" readers_are steady "$WHOLE and .messages == 6000"
+    check "all that left were closed" wait_for 8 log_count_is 90 "Reader closed .*reason=disconnected" "$WORK/g.log"
+    check "and are gone from the status" status_has "$ALL_READERS | length == 3"
+    check "open file descriptors did not grow (before $fds_before, after $(open_fds "$GPID"))" \
+        test "$(open_fds "$GPID")" -le "$fds_before"
+    check "threads did not grow (before $threads_before, after $(threads "$GPID"))" \
+        test "$(threads "$GPID")" -le "$threads_before"
+}
+
+# The load test, run by scripts/test-load.sh and not by default. 99 healthy readers and a frozen
+# one on a 10 Mbit/s stream for LOAD_SECONDS, while its publisher is replaced about once a
+# minute (it leaves, it vanishes, it falls silent and is taken over) and 10 more readers come and
+# go all the time. A frozen reader is closed as too slow, so another one takes its place.
+#
+# A new publisher comes 4 s after the old one stopped, so what it sends while it waits for the
+# stream is about a second. More of that is a burst that 100 readers cannot all be sent within
+# libsrt's drop limit (docs/3-operations/1-reliability.md#how-many-readers), and then losses
+# would have to be excused here. As it is, no message may be missing at all.
+
+frozen_readers() { # frozen_readers <name>: runs until killed
+    while :; do
+        rm -f "$WORK/$1.json"
+        LD_LIBRARY_PATH="$LIB_DIR" "$READER_CLIENT" --port "$OUT" --streamid demo/key \
+            --report "$WORK/$1.json" --freeze 1 >>"$WORK/reader.log" 2>&1 &
+        trap "kill -KILL $!; exit" TERM
+        until jq -e '.[0].state != "open"' "$WORK/$1.json" >/dev/null 2>&1; do sleep 0.5; done
+        kill -KILL "$!"
+        wait "$!"
+    done 2>/dev/null
+}
+# One line a second: time in us, CPU ticks used, resident kB, threads.
+sample_process() { # sample_process <pid> <file>
+    local stat rss at
+    while read -ra stat <"/proc/$1/stat"; do
+        at="$EPOCHREALTIME"
+        rss="$(awk '/^VmRSS/ {print $2}' "/proc/$1/status")"
+        echo "${at/[.,]/} $((stat[13] + stat[14])) $rss ${stat[19]}"
+        sleep 1
+    done >"$2" 2>/dev/null
+}
+usage_summary() { # usage_summary <samples>: CPU in % of one core
+    awk -v hz="$(getconf CLK_TCK)" '
+        NR == 1 { t0 = $1; c0 = $2 }
+        NR > 1 { cpu = ($2 - c) / hz / ($1 - t) * 1e8; if (cpu > peak) peak = cpu }
+        { t = $1; c = $2; if ($3 > rss) rss = $3; if ($4 > threads) threads = $4 }
+        END { printf "%d s, CPU %.0f %% of a core on average and %.0f %% in the busiest second, at most %.0f MB and %d threads\n",
+              (t - t0) / 1e6, (c - c0) / hz / (t - t0) * 1e8, peak, rss / 1024, threads }' "$1"
+}
+readers_listed() { status_has "$ALL_READERS | length == $1"; } # readers_listed <n>
+packets_received() { # over all sessions of demo/key that have ended
+    sed -n 's/.*Connection closed .*streamid=demo\/key .*packets_received=\([0-9]*\)$/\1/p' "$WORK/g.log" |
+        awk '{ n += $1 } END { print n + 0 }'
+}
+largest() { # largest <"kB threads">...: the largest of each
+    printf '%s\n' "$@" | awk '{ if ($1 > a) a = $1; if ($2 > b) b = $2 } END { print a, b }'
+}
+sessions_ended() { log_count_is "$1" "Connection closed .*streamid=demo/key" "$WORK/g.log"; }
+
+serve_load() { # serve_load <plain|bonded>
+    local kind="$1" seconds="${LOAD_SECONDS:-600}" run_seconds="${LOAD_RUN_SECONDS:-60}"
+    # Messages of 1316 bytes, as encoders send: what a reader costs is per packet.
+    local NUMBERED_RATE=10000 per_run=$((run_seconds * 950))
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    sample_process "$GPID" "$WORK/usage.log" &
+    PIDS+=("$!")
+    start_readers healthy demo/key --count 99
+    frozen_readers frozen &
+    local frozen="$!"
+    PIDS+=("$frozen")
+
+    local start=$SECONDS runs=0 churned=0 old="" how=leaves run_start cycle rss threads
+    local marks=()
+    # Ends with a publisher that leaves, so the last message is known to have arrived.
+    while ((SECONDS - start < seconds || runs < 7)) || [[ "$how" != vanishes ]]; do
+        run_start=$SECONDS
+        case "$how" in # how this publisher will end
+        leaves) start_numbered "$kind" demo/key "$per_run" --full 1 ;;
+        vanishes) start_numbered "$kind" demo/key 0 --full 1 ;;
+        silent) start_numbered "$kind" demo/key "$per_run" --full 1 --hold 60 ;;
+        esac
+        runs=$((runs + 1))
+        # Half leave politely, half vanish. The last ones are gone well before the run ends.
+        cycle=0
+        while ((SECONDS - run_start < run_seconds - 15)); do
+            start_readers churn demo/key --count 10
+            sleep 2
+            readers_are churn '.messages > 0' &>/dev/null && churned=$((churned + 10))
+            kill -$((cycle++ % 2 ? 9 : 15)) "$READER_PID"
+            { wait "$READER_PID"; } 2>/dev/null
+            rm -f "$WORK/churn.json"
+        done
+        [[ -z "$old" ]] || { kill -KILL "$old"; wait "$old"; } 2>/dev/null
+        old=""
+        # The same state in every run: a live stream, 99 healthy readers, a frozen one.
+        check "run $runs, publisher $how: only the 100 readers are left" wait_for 10 readers_listed 100
+        rss="$(awk '/^VmRSS/ {print $2}' "/proc/$GPID/status")"; threads="$(threads "$GPID")"
+        marks+=("$rss $threads")
+        echo "  after $((SECONDS - start)) s and $churned readers that came and went: $((rss / 1024)) MB, $threads threads"
+        case "$how" in
+        leaves)
+            check "its last message is sent" exited_within "$PUB_PID" "$run_seconds"
+            how=vanishes ;;
+        vanishes)
+            while ((SECONDS - run_start < run_seconds)); do sleep 0.2; done
+            { kill -KILL "$PUB_PID"; wait "$PUB_PID"; } 2>/dev/null
+            sleep 4 # an encoder that restarts; libsrt has not given up on the old one yet
+            how=silent ;;
+        silent)
+            check "its last message arrives" wait_for "$run_seconds" readers_are healthy ".last == $((per_run - 1))"
+            old="$PUB_PID"
+            sleep 4 # the next one waits the rest of the 5 s after which this one is stale
+            how=leaves ;;
+        esac
+    done
+    kill "$frozen"
+    check "every publisher's session has ended" wait_for 10 sessions_ended "$runs"
+    sleep 1 # the readers' latency, and the report's interval
+
+    local received; received="$(packets_received)"
+    check "each of the 99 healthy readers got all $received messages the relay received, from $runs publishers" \
+        readers_are healthy "$WHOLE and .state == \"open\" and .late_starts == 0 and .publishers == $runs and .messages == $received"
+    check "there was a takeover" log_has "Duplicate publisher takeover for stale streamid=demo/key" "$WORK/g.log"
+    check "readers came and went" test "$churned" -gt 0
+    check "no session or reader was refused, and none failed" log_lacks "refused\|rejected\|_failed\|_error" "$WORK/g.log"
+    check "frozen readers were closed as too slow" log_has "Reader closed .*reason=too_slow" "$WORK/g.log"
+    # A publisher that takes over has sent for about a second before it is served, and the
+    # readers' send buffers keep the size that takes. So the first takeover raises the memory for
+    # good, by design, and it is in the first half; a leak would go on in the second.
+    local half=$(((runs + 1) / 2)) first last
+    first=($(largest "${marks[@]:0:half}")); last=($(largest "${marks[@]:half}"))
+    check "threads did not grow (${first[1]} in the first half, ${last[1]} in the second)" \
+        test "${last[1]}" -le "${first[1]}"
+    check "memory did not grow ($((first / 1024)) MB in the first half, $((last / 1024)) MB in the second)" \
+        test "$last" -le $((first + first / 10))
+
+    echo "  relay: $(usage_summary "$WORK/usage.log")"
+    echo "  healthy readers: longest time from sending to reading $(jq 'map(.max_delay_ms) | max' "$WORK/healthy.json") ms"
+    echo "  frozen readers closed as too slow, by age: $(sed -n 's/.*Reader closed .*reason=too_slow duration_ms=\([0-9]*\)[0-9]\{3\} .*/\1/p' "$WORK/g.log" | sort -n | uniq -c | awk '{printf "%s%d at %d s", (NR > 1 ? ", " : ""), $1, $2}')"
+}
+scenario_serve_load() { ports 65; serve_load plain; }
+scenario_bonded_serve_load() { ports 66; serve_load bonded; }
+
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
-    hook_departed bonded_hook_departed hook_shutdown_answered)
+    hook_departed bonded_hook_departed hook_shutdown_answered
+    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
+    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
 for name in "${SELECTED[@]}"; do
     declare -F "scenario_$name" >/dev/null || { echo "ERROR: no scenario named $name" >&2; exit 2; }
@@ -1216,6 +1856,7 @@ if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
         { echo "ERROR: a scenario is named twice; its ports would clash with E2E_JOBS" >&2; exit 2; }
     names=" ${SELECTED[*]} "
     [[ "${E2E_SKIP_BONDED:-0}" != 1 && "$names" =~ \ (bonded|churn) ]] && build_bonded_caller
+    [[ "$names" == *serve* ]] && build_bonded_caller && build_test_tool reader-client
     [[ "$names" =~ downstream_drops|hook ]] && build_test_tool closing-sink
     [[ "$names" == *hook* ]] && build_test_tool hook-server
     for name in "${SELECTED[@]}"; do
@@ -1247,8 +1888,12 @@ for name in "${SELECTED[@]}"; do
         echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the hook server could not be built"); echo "  FAIL  hook server is available"
         continue
     fi
+    if [[ "$name" == *serve* ]] && ! { build_bonded_caller && build_test_tool reader-client; }; then
+        echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the publisher or the reader client could not be built"); echo "  FAIL  the publisher and the reader client are available"
+        continue
+    fi
     echo "== $name"
-    for log in g sink pub bonded hook; do : >"$WORK/$log.log"; done
+    for log in g sink pub bonded hook reader; do : >"$WORK/$log.log"; done
     failed_before=$FAIL
     SNAPSHOT_TAKEN=
     "scenario_$name"
@@ -1264,6 +1909,8 @@ for name in "${SELECTED[@]}"; do
         tail -n 20 "$WORK/bonded.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
         echo "  --- hook server log, last 20 lines"
         tail -n 20 "$WORK/hook.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
+        echo "  --- reader client log, last 20 lines"
+        tail -n 20 "$WORK/reader.log" 2>/dev/null | cut -c1-300 | sed 's/^/  | /'
         echo "  --- status"
         status 2>/dev/null | jq -c . 2>/dev/null | cut -c1-2000 | sed 's/^/  | /'
     fi

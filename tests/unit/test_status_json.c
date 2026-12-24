@@ -9,8 +9,25 @@
 
 static relay_stream_state_t *g_states;
 
+/* Serve mode's readers; with g_serving 0 the relay forwards and there are none. */
+static reader_status_t g_readers[MAX_READERS];
+static int g_reader_count;
+static int g_serving;
+
 static void reset(void) {
     memset(g_states, 0, MAX_ACTIVE_SESSIONS * sizeof *g_states);
+    g_reader_count = 0;
+    g_serving = 0;
+}
+
+static void add_reader(const char *streamid, int port, long long connected_at, long long bytes,
+                       long long dropped) {
+    reader_status_t *r = &g_readers[g_reader_count++];
+    snprintf(r->streamid, sizeof r->streamid, "%s", streamid);
+    r->port = port;
+    r->connected_at_ms = connected_at;
+    r->bytes_sent = bytes;
+    r->packets_dropped = dropped;
 }
 
 /* Renders the snapshot to a malloc'd string. */
@@ -18,7 +35,16 @@ static char *render(const char *last_error) {
     char *buf = NULL;
     size_t len = 0;
     FILE *f = open_memstream(&buf, &len);
-    status_snapshot_t snap = {1234, 1000, 2000, last_error, g_states};
+    status_snapshot_t snap = {
+        .pid = 1234,
+        .started_at_ms = 1000,
+        .updated_at_ms = 2000,
+        .last_error = last_error,
+        .states = g_states,
+        .serving = g_serving,
+        .readers = g_readers,
+        .reader_count = g_reader_count,
+    };
     status_json_write(f, &snap);
     fclose(f);
     return buf;
@@ -281,6 +307,111 @@ static void test_retry_failures_and_states(void) {
     free(json);
 }
 
+static int occurrences(const char *haystack, const char *needle) {
+    int n = 0;
+    for (const char *at = strstr(haystack, needle); at; at = strstr(at + 1, needle))
+        ++n;
+    return n;
+}
+
+/* A publisher's stream as a serving session leaves it: nothing is forwarded. */
+static relay_stream_state_t *add_served(int slot, const char *streamid) {
+    relay_stream_state_t *p = add_plain(slot, streamid);
+    p->output_connected = 0;
+    p->forwarded_packets = 0;
+    p->forwarded_bytes = 0;
+    p->last_packet_at_ms = 0;
+    p->have_output_counters = 0;
+    memset(&p->output, 0, sizeof p->output);
+    return p;
+}
+
+/* The whole object in serve mode: each stream has its readers, there is no output, and the
+ * readers of a stream that no publisher has are listed apart. */
+static void test_serve_mode_golden(void) {
+    reset();
+    g_serving = 1;
+    add_served(3, "camera1/main");
+    add_reader("camera1/main", 40112, 1500, 131200, 0);
+    add_reader("camera2/main", 40113, 1600, 0, 0);
+    add_reader("camera1/main", 40114, 1700, 1316, 7);
+    char *json = render("");
+    CHECK_STR(
+        json,
+        "{\"pid\":1234,\"startedAtMs\":1000,\"updatedAtMs\":2000,\"lastError\":null,"
+        "\"activeStreamIds\":[\"camera1/main\"],\"streamStates\":[{\"streamId\":\"camera1/main\","
+        "\"inputActive\":true,\"outputConnected\":false,\"retryFailures\":0,"
+        "\"forwardedPackets\":0,\"forwardedBytes\":0,\"lastPacketAt\":0,"
+        "\"lastInputPacketAt\":4,\"input\":{\"bonded\":false,\"peer\":{\"ip\":\"10.0.1.20\","
+        "\"port\":40000},\"recvPacketsTotal\":100,\"recvUniquePacketsTotal\":99,"
+        "\"recvLossTotal\":1,\"recvDropTotal\":0,\"retransTotal\":2,\"rttMs\":1.250,"
+        "\"latencyMs\":240,\"bandwidthMbps\":20.500,\"recvRateMbps\":4.000,\"belatedTotal\":3,"
+        "\"belatedAvgMs\":12.500,\"undecryptTotal\":0,\"reorderDistance\":4,\"rcvBufMs\":90,"
+        "\"legs\":[]},\"output\":null,\"lastErrorAt\":0,\"lastError\":null,"
+        "\"readers\":[{\"port\":40112,\"connectedAt\":1500,\"bytesSent\":131200,"
+        "\"packetsDropped\":0},{\"port\":40114,\"connectedAt\":1700,\"bytesSent\":1316,"
+        "\"packetsDropped\":7}]}],"
+        "\"waitingReaders\":[{\"streamId\":\"camera2/main\",\"port\":40113,\"connectedAt\":1600,"
+        "\"bytesSent\":0,\"packetsDropped\":0}]}\n");
+    free(json);
+}
+
+/* A waiting reader makes no stream; a stream without readers has an empty list. */
+static void test_waiting_readers_make_no_stream(void) {
+    reset();
+    g_serving = 1;
+    char *json = render("");
+    CHECK_STR(json, "{\"pid\":1234,\"startedAtMs\":1000,\"updatedAtMs\":2000,\"lastError\":null,"
+                    "\"activeStreamIds\":[],\"streamStates\":[],\"waitingReaders\":[]}\n");
+    free(json);
+    add_reader("a\"b\nc", 40001, 5, 0, 0);
+    json = render("");
+    CHECK(contains(json, "\"activeStreamIds\":[],\"streamStates\":[],"
+                         "\"waitingReaders\":[{\"streamId\":\"a\\\"b\\nc\",\"port\":40001,"));
+    free(json);
+    add_served(0, "lonely");
+    json = render("");
+    CHECK(contains(json, "\"lastError\":null,\"readers\":[]}],\"waitingReaders\":[{"));
+    free(json);
+}
+
+/* The largest snapshot: every reader is listed, in one place each. */
+static void test_a_full_reader_table_is_listed_once(void) {
+    reset();
+    g_serving = 1;
+    char streamid[64];
+    for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i) {
+        snprintf(streamid, sizeof streamid, "cam/%d", i);
+        add_served(i, streamid);
+    }
+    for (int i = 0; i < MAX_READERS; ++i) {
+        /* every third one waits */
+        snprintf(streamid, sizeof streamid, i % 3 ? "cam/%d" : "none/%d", i % MAX_ACTIVE_SESSIONS);
+        add_reader(streamid, 10000 + i, 1, 0, 0);
+    }
+    char *json = render("");
+    int once = 0;
+    for (int i = 0; i < MAX_READERS; ++i) {
+        char port[64];
+        snprintf(port, sizeof port, "\"port\":%d,\"connectedAt\"", 10000 + i);
+        once += occurrences(json, port) == 1;
+    }
+    CHECK(once == MAX_READERS);
+    const char *waiting = strstr(json, "\"waitingReaders\":[");
+    CHECK(waiting && occurrences(waiting, "\"streamId\":\"none/") == (MAX_READERS + 2) / 3);
+    CHECK(waiting && !contains(waiting, "\"streamId\":\"cam/"));
+    free(json);
+}
+
+/* Forwarding, the response has none of serve mode's fields. */
+static void test_forward_mode_has_no_reader_fields(void) {
+    reset();
+    add_plain(0, "cam/plain");
+    char *json = render("");
+    CHECK(!contains(json, "readers") && !contains(json, "waitingReaders"));
+    free(json);
+}
+
 int main(void) {
     g_states = calloc(MAX_ACTIVE_SESSIONS, sizeof *g_states);
     if (!g_states) return 2;
@@ -296,6 +427,10 @@ int main(void) {
     test_a_plain_input_without_an_address_has_a_null_peer();
     test_text_is_escaped();
     test_retry_failures_and_states();
+    test_serve_mode_golden();
+    test_waiting_readers_make_no_stream();
+    test_a_full_reader_table_is_listed_once();
+    test_forward_mode_has_no_reader_fields();
     free(g_states);
     TEST_SUMMARY("status_json");
 }

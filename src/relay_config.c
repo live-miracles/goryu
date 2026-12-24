@@ -209,7 +209,10 @@ static int parse_int_token(const char *tok, const char *end, int *out) {
     return 1;
 }
 
+typedef enum { REQUIRED, FORWARDING, OPTIONAL } key_need_t;
+
 typedef struct known_key {
+    key_need_t need; /* FORWARDING: required unless the relay serves (reader_port) */
     const char *name;
     int is_int;
     size_t offset; /* of the field in file_config_t */
@@ -221,14 +224,19 @@ typedef struct known_key {
 #define INT_KEY(field) #field, 1, offsetof(file_config_t, field), 0
 
 /* In the order they are checked, so the first problem reported is the first key's. */
+enum { OUTPUT_HOST_KEY = 2, OUTPUT_PORT_KEY = 3, OUTPUT_PASSPHRASE_KEY = 6, READER_PORT_KEY = 8 };
 static const known_key_t KNOWN_KEYS[] = {
-    {STRING_KEY(input_host)},        {INT_KEY(input_port)},      {STRING_KEY(output_host)},
-    {INT_KEY(output_port)},          {INT_KEY(status_port)},     {STRING_KEY(passphrase)},
-    {STRING_KEY(output_passphrase)}, {STRING_KEY(publish_hook)},
+    {REQUIRED, STRING_KEY(input_host)},
+    {REQUIRED, INT_KEY(input_port)},
+    [OUTPUT_HOST_KEY] = {FORWARDING, STRING_KEY(output_host)},
+    [OUTPUT_PORT_KEY] = {FORWARDING, INT_KEY(output_port)},
+    {REQUIRED, INT_KEY(status_port)},
+    {REQUIRED, STRING_KEY(passphrase)},
+    [OUTPUT_PASSPHRASE_KEY] = {OPTIONAL, STRING_KEY(output_passphrase)},
+    {OPTIONAL, STRING_KEY(publish_hook)},
+    [READER_PORT_KEY] = {OPTIONAL, INT_KEY(reader_port)},
 };
 #define KNOWN_KEY_COUNT (sizeof KNOWN_KEYS / sizeof KNOWN_KEYS[0])
-#define OUTPUT_PASSPHRASE_KEY 6
-#define FIRST_OPTIONAL_KEY OUTPUT_PASSPHRASE_KEY /* the keys before it are required */
 
 static int syntax_error(char *err, size_t err_sz, const char *json, const char *at,
                         const char *what) {
@@ -467,15 +475,39 @@ static int port_in_range(int port) {
     return port > 0 && port <= 65535;
 }
 
+/* A relay either forwards (the output keys) or serves (reader_port). Asking for both, or
+ * for neither, is refused, so a mistake in the config does not pick the mode. */
+static int check_mode(const int *seen, char *err, size_t err_sz) {
+    static const int output_keys[] = {OUTPUT_HOST_KEY, OUTPUT_PORT_KEY, OUTPUT_PASSPHRASE_KEY};
+    if (seen[READER_PORT_KEY]) {
+        for (size_t i = 0; i < sizeof output_keys / sizeof output_keys[0]; ++i) {
+            if (!seen[output_keys[i]]) continue;
+            set_err(err, err_sz,
+                    "\"reader_port\" (serve readers) cannot be combined with \"%s\" (forward)",
+                    KNOWN_KEYS[output_keys[i]].name);
+            return -1;
+        }
+    } else if (!seen[OUTPUT_HOST_KEY] && !seen[OUTPUT_PORT_KEY]) {
+        set_err(err, err_sz,
+                "needs \"output_host\" and \"output_port\" to forward, or \"%s\" to serve readers",
+                KNOWN_KEYS[READER_PORT_KEY].name);
+        return -1;
+    }
+    return 0;
+}
+
 static int read_config(const char *json, file_config_t *cfg, char *err, size_t err_sz) {
     int seen[KNOWN_KEY_COUNT] = {0};
     int usable[KNOWN_KEY_COUNT] = {0};
     if (scan_config(json, cfg, seen, usable, err, err_sz) != 0) return -1;
+    if (check_mode(seen, err, err_sz) != 0) return -1;
+    int serving = seen[READER_PORT_KEY];
 
     for (size_t i = 0; i < KNOWN_KEY_COUNT; ++i) {
         /* An optional key that is present but not a usable string is an error, not
          * "absent". */
-        if (i >= FIRST_OPTIONAL_KEY && !seen[i]) continue;
+        key_need_t need = KNOWN_KEYS[i].need;
+        if (!seen[i] && (need == OPTIONAL || (need == FORWARDING && serving))) continue;
         int in_range =
             KNOWN_KEYS[i].is_int ? port_in_range(*(int *)((char *)cfg + KNOWN_KEYS[i].offset)) : 1;
         if (!seen[i] || !usable[i] || !in_range) {
@@ -484,10 +516,18 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
         }
     }
 
+    /* The two listeners are separate sockets, and libsrt would let both bind the port on
+     * different addresses, where the readers' would take the local publishers. */
+    if (serving && cfg->reader_port == cfg->input_port) {
+        set_err(err, err_sz, "\"%s\" must differ from \"input_port\"",
+                KNOWN_KEYS[READER_PORT_KEY].name);
+        return -1;
+    }
+
     /* Present means the downstream has its own passphrase, "" included. */
     if (seen[OUTPUT_PASSPHRASE_KEY]) {
         cfg->output_passphrase_explicit = 1;
-    } else {
+    } else if (!serving) {
         snprintf(cfg->output_passphrase, sizeof cfg->output_passphrase, "%s", cfg->passphrase);
     }
 

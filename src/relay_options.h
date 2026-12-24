@@ -11,6 +11,8 @@ typedef struct relay_options {
     char in_host[256];
     int in_port;
     char in_query[1024]; /* SRT socket options of the listener */
+    /* Not 0: serve readers on this port. The out_* fields are then empty. */
+    int reader_port;
     char out_host[256];
     int out_port;
     char out_query[1024];        /* SRT socket options of the downstream connection */

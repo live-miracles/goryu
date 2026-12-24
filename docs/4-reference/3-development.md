@@ -19,6 +19,7 @@ bash scripts/format.sh check # check only, as CI does
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
+bash scripts/test-load.sh    # 100 readers in serve mode; long, not in CI
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
 
@@ -32,18 +33,19 @@ a `streamStates` field and the pid of the process it started.
 - **Unit tests** (`tests/unit/`) cover the code that needs no libsrt: config and
   URI parsing, the passphrase rules and redaction, the retry backoff, the JSON
   writers, the deadline-bound send (over a socketpair), the telemetry rules (a libsrt
-  reading is a struct), the status JSON with every null rule, the stream state
+  reading is a struct), the status JSON with every null rule in both modes, the stream state
   table (its log and clocks stubbed), the two clocks (monotonic and wall), a session's place in the relay (the tracker: the
   duplicate wait, takeover and release against a fake clock and a recorded `srt_close`,
   built with a stand-in `srt/srt.h` from `tests/unit/fake/`), a session's connection to
   its publisher (the input: the streamid and its fallback, how a receive failure is
   told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule, the question before a reconnect and the healthy period
   over a scripted transport and the same fake clock), the command line (every
-  way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), and the log line (control characters replaced, a long line cut). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
+  way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), the readers of serve mode (who gets what, the waiting, slow and count limits and what the status API is told about them, over a scripted transport and a fake clock), and the log line (control characters replaced, a long line cut). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
   under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start threads run
   again under ThreadSanitizer; `test_tracker_threads` is there for it: a second of sessions
   that register, sample, take each other over and shut down at once, where the scripted
-  threads of `test_tracker` never contend. A new check
+  threads of `test_tracker` never contend, and `test_readers_threads` does the same for readers
+  that come and go under sending sessions. A new check
   goes in the matching `tests/unit/test_*.c`.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
@@ -95,6 +97,33 @@ a `streamStates` field and the pid of the process it started.
   downstream does not answer (`*hook_stall`: it starts just after the stall does, or its 5 s
   would end before a stall that is too long showed). To check that a refused publisher causes no
   downstream connection they use the closing sink, which logs every connection.
+- **Readers** in the `*serve*` scenarios are `tests/e2e/reader_client.c`: any number of SRT
+  readers in one process, some of which can stop reading. The publisher is the bonded caller with
+  `--sequence` (`--type plain` for one ordinary connection), which sends numbered messages of
+  varying length (`tests/e2e/numbered_ts.h`), so a report per reader says whether a message was
+  lost, repeated, reordered, held up, cut or came from another publisher. `*serve_pauses` sends
+  in bursts (`--burst`), because a bonded input could stall when its publisher paused.
+  `serve_ffmpeg` has ffmpeg on both ends.
+- **Load test** (`scripts/test-load.sh`, not in CI). Runs two scenarios that `test-e2e.sh` leaves
+  out by default, `bonded_serve_load` and `serve_load` (the script says how long they take): a 10 Mbit/s publisher, 99
+  healthy readers and one that does not read, and ten more that come and go all the time. About once a
+  minute the publisher is replaced: it leaves, is killed, or falls silent and is taken over. A frozen
+  reader is closed as too slow after about 20 s and the next one takes its place. It
+  fails when a healthy reader misses any message the relay received, or when memory or threads
+  are higher in the second half of the run than in the first (10 % is allowed for memory). It
+  prints the CPU and memory used without judging them; the last figures are in
+  [Reliability](../3-operations/1-reliability.md#how-many-readers), so update those after a
+  run that changes them. Its messages are 1316 bytes, as encoders send (`--full 1`): the load is per packet, and
+  the varying ones of the other scenarios are 1.75 times as many. The readers and the
+  publisher need several cores of their own. Logs go to `objs/load/`.
+- **ThreadSanitizer, end to end.** To run the scenarios against an instrumented relay, build
+  `src/*.c` with `-fsanitize=thread -g -O1` in the `goryu-dev` image (linking libsrt and
+  libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.0` from the image
+  in a directory with the other libraries (`GORYU_LIB_DIR`), and point `GORYU_PATH` at a wrapper
+  that starts it with `setarch -R` and
+  `TSAN_OPTIONS="log_path=<file> exitcode=0 suppressions=<file>"`. No report file means no race was
+  seen. libsrt is not instrumented, so its own locking is reported as races; the suppression
+  `race:^srt::` hides those, and with them any race in the handshake callback, which libsrt calls.
 - **Docker packaging** (`scripts/test-docker.sh`) builds `docker/Dockerfile`, which
   installs a published release, and checks the version, that it does not run as root,
   that a missing config is refused, that the status API answers, that `docker stop`

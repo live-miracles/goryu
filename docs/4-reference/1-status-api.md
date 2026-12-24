@@ -9,8 +9,8 @@ is `null` are pinned by `tests/unit/test_status_json.c`, because Bunryu mirrors 
 curl http://127.0.0.1:8081/status
 ```
 
-The status thread never calls libsrt. Session threads sample `srt_bstats()` and
-`srt_group_data()` at most once per second and write the results into shared
+The status thread never calls libsrt. Session threads (and, for readers, the reader
+thread) sample libsrt at most once per second and write the results into shared
 state; the status thread only copies that state (see
 [Architecture](2-architecture.md)).
 
@@ -24,6 +24,7 @@ Top-level fields:
 - `activeStreamIds`: streamids with a currently connected input
 - `streamStates`: one entry per known stream (see below); entries can briefly
   outlive `activeStreamIds` while a session is tearing down
+- `waitingReaders`: only in [serve mode](#serve-mode)
 
 Each `streamStates[]` entry:
 
@@ -36,6 +37,7 @@ Each `streamStates[]` entry:
 - `output`: everything SRT reports about the single downstream connection
   (output is never bonded) — see below
 - `lastErrorAt`, `lastError`: most recent per-stream error, if any
+- `readers`: only in [serve mode](#serve-mode)
 
 `input` fields:
 
@@ -213,6 +215,85 @@ readability — the actual response is one compact line):
       },
       "lastErrorAt": 0,
       "lastError": null
+    }
+  ]
+}
+```
+
+## Serve mode
+
+With a [`reader_port`](../2-usage/1-configuration.md#serving-readers) the response has two more
+fields, and no downstream to report:
+
+- `streamStates[].readers`: the readers of that stream, `[]` when it has none.
+- `waitingReaders`: the readers whose stream has no publisher, each with its `streamId`. They
+  add no `streamStates` entry and nothing to `activeStreamIds`.
+- `outputConnected` is `false`, `retryFailures`, `forwardedPackets`, `forwardedBytes` and
+  `lastPacketAt` are `0`, and `output` is `null`.
+
+Every attached reader is in exactly one of these lists. When its publisher goes, it moves to
+`waitingReaders`; a reader that leaves or is [closed](../3-operations/1-reliability.md#readers)
+disappears. A reader has:
+
+- `port`: the source port of its connection on `127.0.0.1`. One process can open several
+  readers from one port, so it does not identify a reader on its own.
+- `connectedAt`: when it connected.
+- `bytesSent`: the payload libsrt has sent it, without SRT, UDP or IP headers and without
+  retransmissions. What waits in the send buffer, or was dropped or refused before it left, is
+  not in it. It stays `0` for a reader that was sent nothing.
+- `packetsDropped`: packets this reader lost on Goryu's side: those libsrt dropped from its
+  send buffer as too late, plus those the full buffer refused. A packet that was sent but never
+  acknowledged can be dropped too, so it can be in both figures.
+
+A reader that is stuck shows as a growing `packetsDropped`. Do not expect its `bytesSent`
+to stop: while libsrt drops old packets it keeps sending new ones. It stops only for a reader
+that turned the dropping off (`tlpktdrop=0`).
+
+Both counters are sampled once a second, so they are up to about a second old, and `0` for a
+reader that has just connected.
+
+A serving stream with one reader, and a second reader that waits (reformatted). This is not a
+whole response: `{ ... }` stands for the `input` object, which has every field of the example
+above.
+
+```json
+{
+  "pid": 12345,
+  "startedAtMs": 1783569708552,
+  "updatedAtMs": 1783569763437,
+  "lastError": null,
+  "activeStreamIds": ["camera1/main"],
+  "streamStates": [
+    {
+      "streamId": "camera1/main",
+      "inputActive": true,
+      "outputConnected": false,
+      "retryFailures": 0,
+      "forwardedPackets": 0,
+      "forwardedBytes": 0,
+      "lastPacketAt": 0,
+      "lastInputPacketAt": 1783569763429,
+      "input": { ... },
+      "output": null,
+      "lastErrorAt": 0,
+      "lastError": null,
+      "readers": [
+        {
+          "port": 40112,
+          "connectedAt": 1783569721004,
+          "bytesSent": 10485760,
+          "packetsDropped": 0
+        }
+      ]
+    }
+  ],
+  "waitingReaders": [
+    {
+      "streamId": "camera2/main",
+      "port": 40113,
+      "connectedAt": 1783569760120,
+      "bytesSent": 0,
+      "packetsDropped": 0
     }
   ]
 }

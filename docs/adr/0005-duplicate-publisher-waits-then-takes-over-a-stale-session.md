@@ -4,4 +4,4 @@ A second connection on a streamid that is already active waits up to 5 s. If the
 
 ## Consequences
 
-Each session wakes from its receive once a second (`SRTO_RCVTIMEO`, 1000 ms) even when nothing arrives, and then checks whether it was closed. libsrt defers `srt_close()` on a group while another thread is receiving on it, so without the wake-up a stale bonded session was logged as closed but kept running, and the new publisher was rejected 5 s later. Up to v3.2.1 a bonded takeover could never succeed; a plain socket was not affected.
+Each session wakes from its receive every 100 ms (`SRTO_RCVTIMEO`) even when nothing arrives, and then checks whether it was closed. libsrt defers `srt_close()` on a group while another thread is receiving on it, so without the wake-up a stale bonded session was logged as closed but kept running, and the new publisher was rejected 5 s later. Up to v3.2.1 a bonded takeover could never succeed; a plain socket was not affected.

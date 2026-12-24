@@ -9,9 +9,14 @@
 /* How long a receive may block without data. A session whose publisher goes silent
  * would otherwise sit in the call indefinitely, and srt_close() from another thread
  * (duplicate takeover) does not wake a blocked receive on a bonded group: libsrt defers
- * closing a group that is in use. Waking once a second lets the session notice that it
- * was closed. */
-#define INPUT_RECV_TIMEOUT_MS 1000
+ * closing a group that is in use. Waking lets the session notice that it was closed.
+ *
+ * It is also how long a bonded input can stall. libsrt 1.5.6 can miss its own signal to look
+ * for a group's next packet; then only the arrival of a new packet makes it look again, or the
+ * next receive. So when a publisher pauses or stops, the packets still in the latency buffer
+ * could wait out this timeout, and were lost when the connection closed first. With 1000 ms
+ * that was one pause in 10 to 30, a second late. */
+#define INPUT_RECV_TIMEOUT_MS 100
 
 /* A publisher that sends no packet for this long is closed (INPUT_SILENT). Without it a
  * caller could connect, send nothing and keep its session for as long as libsrt's

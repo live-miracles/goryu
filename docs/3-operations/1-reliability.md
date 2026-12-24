@@ -118,6 +118,76 @@ stream whose input has been silent for 5 s. With 2 s the two add up to that limi
 stream. The session also reads its input between the question and the connect, which starts
 the 5 s again and lets a session that was closed meanwhile end without connecting.
 
+## Readers
+
+With a [`reader_port`](../2-usage/1-configuration.md#serving-readers) the publisher's session
+sends each packet to all readers of its stream, without waiting for any of them. Each reader has
+libsrt's send buffer as its queue, so a slow one loses its own packets and nobody else's.
+
+- **Waiting.** A reader stays up to 10 s without a publisher, both when it connects first and
+  when its publisher goes away. The next publisher of the stream, whether it reconnected or
+  [took over](#duplicate-publishers) a stale one, is served to the readers already there. The
+  10 s start when the publisher's session ends, not when it falls [silent](#silent-publishers).
+- **Too slow.** libsrt drops what has waited in a reader's send buffer for over a second (or
+  the reader's latency, if longer). A reader that loses packets that way without a pause for
+  10 s is closed. The buffer holds 8192 packets, more than a second of anything up to about
+  80 Mbit/s, so it runs out of room only for a reader that turned the dropping off
+  (`tlpktdrop=0`); that counts as losing packets too.
+- **Frozen.** A reader process that is stopped answers nothing, and libsrt drops the connection
+  after 5 s (`reason=disconnected`). One that runs but no longer reads first fills its own
+  receive buffer (8192 packets by default, about 9 s at 10 Mbit/s) and only then becomes too slow,
+  so at that rate it is closed after about 20 s.
+- **Limit.** 512 readers in total, in a table of their own, so they never take a publisher's
+  place. One more is accepted and closed at once.
+
+```
+Reader joined peer=127.0.0.1:40112 publisher=yes streamid=camera1/main
+Reader closed peer=127.0.0.1:40112 reason=too_slow duration_ms=13040 packets_queued=7805 packets_dropped=7060 streamid=camera1/main
+Reader refused peer=127.0.0.1:40113 reason=limit streamid=camera1/main
+```
+
+- `publisher=no`: the reader is waiting.
+- `reason` of a closed reader: `disconnected` (it left, or was not heard from for 5 s),
+  `no_publisher` (the 10 s are over), `too_slow`, `send_failed` (with libsrt's `error`) or
+  `shutdown`. `packets_queued` were handed to libsrt; `packets_dropped` were lost to this reader,
+  read once a second, so the last second may be missing.
+- `reason` of a refused one: `limit` or `no_streamid`. A caller turned away in the handshake,
+  such as one that connects as a socket group, is logged as a
+  [rejected handshake](#rejected-handshakes) instead.
+- At most 100 lines of each of the three kinds per 10 s, then
+  `Reader closed: N more suppressed in the last 10 s (rate limit)`: enough for the 100 readers
+  of one stream to be named when they lose it together.
+
+The limits are checked twice a second, so a reader is closed up to a second or two after them.
+While a reader is attached, the [status API](../4-reference/1-status-api.md#serve-mode) shows
+what it was sent and what it lost.
+
+### How many readers
+
+**100 readers on one stream is what is tested.** The
+[load test](../4-reference/3-development.md#tests) serves a 10 Mbit/s stream to 99 healthy
+readers and a frozen one, while 2000 more come and go and the publisher
+reconnects or is taken over nine times. On a laptop (Intel i5-10210U, 8 threads), with bonded and
+with plain input:
+
+| | |
+|---|---|
+| Lost by the healthy readers | nothing |
+| CPU of Goryu | 1.4 cores on average, 1.55 in the busiest second |
+| Memory | about 100 MB, and 220 MB at most after a takeover |
+| Threads | 10 to 14, whatever the number of readers |
+
+- **The limit is the total rate, not the 512 places.** libsrt sends to all readers, of all
+  streams, from one thread. On that laptop it was busy at about 1.2 Gbit/s in total (120 readers
+  at 10 Mbit/s); at 1.6 Gbit/s every reader of every stream lost packets. Smaller packets
+  than the usual 1316 bytes lower the limit, since the cost is per packet. Watch that thread
+  (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
+- **A takeover comes as a burst.** What the new publisher sent while it waited for the
+  stream, up to 5 s, goes to the readers all at once. With about 100 readers at 10 Mbit/s,
+  a burst of up to 2 s arrived whole or nearly so (at most 126 packets missing); of 4.5 s about 2 s was
+  lost. The readers of another stream lost nothing. The burst also sets the memory: a
+  reader's buffer keeps the size it reached, up to about 6 MB each in that case.
+
 ## Silent publishers
 
 A publisher whose connection stays up but sends no packet for 10 s is closed
@@ -145,7 +215,7 @@ by the length of the step or make a flowing stream look stale. The timestamps in
 [status API](../4-reference/1-status-api.md) (`startedAtMs`, `updatedAtMs`,
 `lastPacketAt` and the like) are wall clock, so they do step with it.
 
-Each session wakes from its receive once a second (`SRTO_RCVTIMEO`, 1000 ms) even
+Each session wakes from its receive every 100 ms (`SRTO_RCVTIMEO`) even
 when the encoder sends nothing, then re-checks whether it was closed. Up to v3.2.1
 it blocked until data arrived, and that made takeover impossible for a **bonded**
 encoder: libsrt defers `srt_close()` on a group while another thread is receiving
@@ -155,6 +225,13 @@ legs stayed connected (reproduced on v3.2.1 with a bonded caller that stays
 connected and sends nothing). A plain socket was not affected. The wake-up also
 refreshes the stream's counters, so a silent stream still shows legs joining and
 leaving in the status API.
+
+The timeout also bounds a stall on a **bonded** input. libsrt 1.5.6 can miss that a
+group's next packet is due, and then looks again only when another packet arrives or
+the receive is called again. While an encoder sends, that takes milliseconds. When it
+pauses or stops, up to its latency's worth of packets can wait for the timeout, about
+100 ms. With the 1000 ms of v3.8.0 and earlier they came a second late, or were lost if
+the encoder disconnected first. A plain input is not affected.
 
 ## Log volume
 
@@ -172,7 +249,8 @@ per second for 16 minutes, which loaded a small host enough to starve
 failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
 own lines are not capped: they come once per connection or per downstream retry.
 Callers that fail the handshake ([below](#rejected-handshakes)), publishers refused by
-the [publish hook](#publish-hook) and a hook that fails before a reconnect are the exceptions,
+the [publish hook](#publish-hook), a hook that fails before a reconnect and
+[readers](#readers) are the exceptions,
 and have their own limits.
 
 ## Refused SRT options
@@ -223,6 +301,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - `reason=passphrase`: the key exchange failed (a wrong passphrase).
   `reason=encryption`: one side encrypts and the other does not (a caller with no
   passphrase; also a caller that sends one to a Goryu whose `passphrase` is empty).
+  `reason=group`: a caller connected to the [reader port](#readers) as a socket group.
   `reason=other`: libsrt rejected it for another reason, best effort: only
   rejections whose libsrt message says "rejecting" are logged, so some (for example
   an oversized streamid) leave only libsrt's own `srt[...]` error line. libsrt reports a wrong
@@ -230,7 +309,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 - One connection attempt can log more than one line: libsrt handles each repeated
   handshake packet that arrives before the caller sees the rejection, so set
   fail2ban's `maxretry` with that in mind.
-- Ban on `reason=passphrase` and `reason=encryption`, not `other`. The format is
+- Ban on `reason=passphrase` and `reason=encryption`, not `group` or `other`. The format is
   the interface; it will not change without a release note.
 - At most 10 such lines per second for the whole process, then
   `Rejected handshake: N more suppressed in the last 1 s (rate limit)` when the

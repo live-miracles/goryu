@@ -50,6 +50,26 @@ int handshake_log_hook(void *opaque, SRTSOCKET ns, int hsversion, const struct s
     return 0;
 }
 
+/* One line per handshake, within the window. */
+static void log_pending(const char *reason, long long now) {
+    g_pending.valid = 0;
+
+    pthread_mutex_lock(&g_window_mu);
+    int emit =
+        rate_window_allow(&g_window, now, HANDSHAKE_LOG_MAX_PER_WINDOW, HANDSHAKE_LOG_WINDOW_MS);
+    pthread_mutex_unlock(&g_window_mu);
+    if (emit) {
+        relay_logf("Rejected handshake peer=%s:%d reason=%s streamid=%s\n", g_pending.ip,
+                   g_pending.port, reason, g_pending.streamid);
+    }
+}
+
+void handshake_log_refused(const char *reason) {
+    long long now = now_ms();
+    handshake_log_tick();
+    if (g_pending.valid) log_pending(reason, now);
+}
+
 /* Every refusal that is about the encryption goes through one of these messages in
  * libsrt 1.5.6 (core.cpp, interpretSrtHandshake). "KMREQ result abnornal" is printed for
  * a wrong key and for other key states alike, so the text cannot separate the two and
@@ -86,16 +106,7 @@ int handshake_log_filter(int level, const char *message) {
     const char *reason = handshake_reject_reason(message);
     if (!reason) return 0;
 
-    /* One line per handshake, even if libsrt explains the refusal twice. */
-    g_pending.valid = 0;
-
-    pthread_mutex_lock(&g_window_mu);
-    int emit =
-        rate_window_allow(&g_window, now, HANDSHAKE_LOG_MAX_PER_WINDOW, HANDSHAKE_LOG_WINDOW_MS);
-    pthread_mutex_unlock(&g_window_mu);
-    if (emit) {
-        relay_logf("Rejected handshake peer=%s:%d reason=%s streamid=%s\n", g_pending.ip,
-                   g_pending.port, reason, g_pending.streamid);
-    }
+    /* Also if libsrt explains the refusal twice: the first line clears the record. */
+    log_pending(reason, now);
     return 1;
 }

@@ -8,13 +8,13 @@
 
 ## Usage
 
-- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, streamid routing, publish hook, passphrase
+- [Configuration](2-usage/1-configuration.md): command line, `goryu.json`, serving readers, streamid routing, publish hook, passphrase
 - [Sending bonded SRT](2-usage/2-sending-bonded-srt.md): what a sender must do, what can send one, a test caller you can run today
 - [Downstream servers](2-usage/3-downstream-servers.md): SRS, MediaMTX and Restreamer behind Goryu, with the streamid each expects
 
 ## Operations
 
-- [Reliability](3-operations/1-reliability.md): retry, duplicate publishers, log cap, rejected handshakes, and the log volume
+- [Reliability](3-operations/1-reliability.md): retry, duplicate publishers, readers and how many, log cap, rejected handshakes, and the log volume
 
 ## Reference
 
@@ -46,3 +46,4 @@ Why Goryu is built the way it is; each record names the alternatives that were r
 - [0018 Log libsrt's rejected handshakes with their peer](adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)
 - [0019 Sample sockets under per-slot gates](adr/0019-sample-sockets-under-per-slot-gates.md)
 - [0020 Ask a publish hook before a new publisher claims its stream](adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)
+- [0021 Serve readers from Goryu itself, as an alternative to forwarding](adr/0021-serve-readers-as-an-alternative-to-forwarding.md)

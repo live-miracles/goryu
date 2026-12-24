@@ -2,11 +2,12 @@
 
 ## Project overview
 
-Goryu is a small SRT bonding relay for Linux: one C binary on
-top of libsrt 1.5.6, with a JSON config of six fields (plus an optional destination passphrase and publish hook) and a loopback JSON status
+Goryu is a small SRT bonding server for Linux: one C binary on
+top of libsrt 1.5.6, with a short JSON config and a loopback JSON status
 API. It accepts a bonded SRT socket group, or an ordinary single-link SRT
-caller, on one listener, merges the legs into one deduplicated MPEG-TS stream and
-forwards it to a downstream SRT server under the same `streamid`.
+caller, on one listener and merges the legs into one deduplicated MPEG-TS stream. A process
+then either forwards every stream to a downstream SRT server under the same `streamid`
+(forward mode) or serves it to SRT readers on its own host (serve mode, `reader_port`).
 
 It is a standalone project, and it is also the bonded-SRT ingress of
 [Bunryu](https://github.com/live-miracles/bunryu), which pins a release,
@@ -30,7 +31,7 @@ Bunryu is a consumer you cannot see from this repo, so these are interfaces:
   leg disappears from `legs[]`). Adding a field is safe; anything else is a
   breaking change ([ADR 0003](docs/adr/0003-bunryu-compatibility-contract.md)).
 - **The `goryu.json` keys** (six required, and the optional `output_passphrase` and
-  `publish_hook`) and the two-URI command line.
+  `publish_hook`; `reader_port` replaces the output keys) and the two-URI command line.
 
 ## Highest priority: stability and reliability
 
@@ -40,9 +41,11 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
 - One bad stream must not affect another or crash the process. A session failure
   ends that session, not the relay.
 - Every retry, wait and buffer is bounded (backoff caps at 16 s, the takeover
-  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect, the session table has 256 entries). Don't add an unbounded loop,
-  a tight retry or a growing allocation; no tight polling.
-- The status thread never calls libsrt; session threads sample and the status
+  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect,
+  the session table has 256 entries, the reader table 512, and a reader may wait or be too
+  slow for 10 s). Don't add an unbounded loop, a tight retry or a growing allocation; no tight
+  polling.
+- The status thread never calls libsrt; session threads (and the reader thread) sample and the status
   thread copies ([ADR 0002](docs/adr/0002-status-thread-never-calls-libsrt.md)).
 - The status port stays bound to `127.0.0.1`. It reports encoder addresses and has no
   authentication ([ADR 0013](docs/adr/0013-status-api-is-loopback-only-and-unauthenticated.md)).
@@ -71,15 +74,18 @@ each header have the detail. Where to start:
 
 - **A session's life:** `session.c` (the order), `input.c` (publisher), `output.c`
   (downstream, retry), `publish_hook.c`, `tracker.c` (slots, streamid claim, takeover, release).
+- **Readers (serve mode):** `readers.c` (the table, the limits, the locks in its header),
+  `reader_server.c` (libsrt, the reader thread).
 - **Status API:** `stats.c` (reads libsrt) → `telemetry.c` (the rules) → `stream_state.c` →
-  `status_json.c` → `status_api.c`.
+  `status_json.c` → `status_api.c`. Serve mode's readers come from `readers_snapshot`.
 - **Startup and shutdown:** `goryu.c`, `relay_options.c`, `relay_config.c`.
 - **Limits and timeouts:** `relay_common.h`.
 
 Not visible from the files themselves:
 
-- `input.c` and `output.c` never call libsrt; `srt_input.c` and `srt_output.c` do, behind a
-  transport the unit tests script. `tests/unit/fake/srt/srt.h` stands in for libsrt there.
+- `input.c`, `output.c` and `readers.c` never call libsrt (`srt_close` aside); `srt_input.c`,
+  `srt_output.c` and `reader_server.c` do, behind a transport the unit tests script.
+  `tests/unit/fake/srt/srt.h` stands in for libsrt there.
 - The shutdown order is written in one place, `shutdown_relay` in `goryu.c`.
 - `now_ms` (monotonic) is for every decision, `wall_ms` only for status timestamps.
 - The exact libsrt source is in the build image, so read it there and not from GitHub:
@@ -111,9 +117,10 @@ Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
 - `bash scripts/test-unit.sh` - no Docker, under a minute. Pure modules, under sanitizers.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds and starts the binary from `goryu.json`.
 - `E2E_JOBS=4 bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker) - the relay with real
-  publishers and downstreams. One scenario at a time it comes close to a 10-minute command limit.
+  publishers, downstreams and readers. One scenario at a time it comes close to a 10-minute command limit.
 
-Run all three for a code change. Rules:
+Run all three for a code change. A change to how packets reach readers also needs the load test,
+`bash scripts/test-load.sh`, which is too long for CI (its header says how long). Rules:
 
 - For a bug fix, write the failing test first and confirm it fails for the right
   reason (the passphrase bugs were pinned this way: red against the old binary,
