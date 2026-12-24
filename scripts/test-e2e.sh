@@ -90,6 +90,14 @@ wait_for() { # wait_for <timeout-seconds> <command...>
     done
 }
 
+# For measuring how long something took: unlike `date`, it does not jump when the machine's
+# clock is corrected. It counts in steps of 10 ms.
+uptime_ms() {
+    local up
+    read -r up _ </proc/uptime
+    echo "${up/./}0"
+}
+
 ports() { # ports <scenario-number>: sets IN OUT STATUS HOOK
     IN=$((BASE_PORT + $1 * 10 + 1))
     OUT=$((BASE_PORT + $1 * 10 + 2))
@@ -1206,10 +1214,10 @@ scenario_hook_shutdown() {
     start_pub demo/wait
     check "a request is pending" wait_for 10 log_has '"streamid":"demo/wait"' "$WORK/hook.log"
     local t0 t1 rc=0
-    t0="$(date +%s%3N)"
+    t0="$(uptime_ms)"
     kill -TERM "$GPID"
     check "SIGTERM with a pending request exits" exited_within "$GPID" 6
-    t1="$(date +%s%3N)"
+    t1="$(uptime_ms)"
     check "within the deadline (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
     wait "$GPID" 2>/dev/null || rc=$?
     check "and exits with status 0" test "$rc" -eq 0
@@ -1353,10 +1361,10 @@ scenario_hook_reconnect_shutdown() {
     hook_answers hang
     check "a request before the reconnect is pending" wait_for 5 log_has "answer=hang" "$WORK/hook.log"
     local t0 t1
-    t0="$(date +%s%3N)"
+    t0="$(uptime_ms)"
     kill -TERM "$GPID"
     check "SIGTERM exits" exited_within "$GPID" 6
-    t1="$(date +%s%3N)"
+    t1="$(uptime_ms)"
     check "without a connect after the answer (took $((t1 - t0)) ms)" test $((t1 - t0)) -le 2500
 }
 
