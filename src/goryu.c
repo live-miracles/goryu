@@ -11,7 +11,7 @@
  *
  * Usage:
  *   goryu <config.json>
- *   goryu <srt-input-uri> <srt-output-uri>
+ *   goryu <srt-input-uri> <srt-output-uri>   (deprecated)
  *
  * With "reader_port" in place of the output keys it serves the payload to local SRT
  * readers instead of forwarding it.
@@ -223,7 +223,7 @@ int main(int argc, char *argv[]) {
         fprintf(stderr,
                 "Usage: %s [--version]\n"
                 "   or: %s <config.json>\n"
-                "   or: %s <srt-input-uri> <srt-output-uri>\n",
+                "   or: %s <srt-input-uri> <srt-output-uri>  (deprecated)\n",
                 argv[0], argv[0], argv[0]);
         return 1;
     }
@@ -241,6 +241,10 @@ int main(int argc, char *argv[]) {
     if (parsed < 0) {
         relay_logf("%s\n", err);
         return 1;
+    }
+    if (argc == 3) {
+        relay_logf("The two-URI command line is deprecated and will be removed in the next major "
+                   "version; use a config file\n");
     }
     /* Ignored, not refused, so a config with an extra key still starts and a status
      * port variable that is not a port does not stop the relay; but a misspelled

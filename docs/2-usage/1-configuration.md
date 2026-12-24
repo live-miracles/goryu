@@ -4,11 +4,17 @@
 
 ```text
 goryu <config.json>
-goryu <srt-input-uri> <srt-output-uri>
+goryu <srt-input-uri> <srt-output-uri>   # deprecated
 goryu --version
 ```
 
-The config-file form is the one to use. The two-URI form takes SRT socket
+Use the config-file form. The two-URI form is deprecated and will be removed in the next
+major version, together with `SRT_BONDING_STATUS_PORT`; Goryu logs a warning when it is
+started that way. To switch, put the hosts, ports and passphrase in a
+[`goryu.json`](#goryujson). The latency is then fixed, at 240 ms for the input and 200 ms for
+the output.
+
+Until then, the two-URI form takes SRT socket
 options directly from each URI's query string (`transtype`, `groupconnect`,
 `latency`, `rcvlatency`, `passphrase`, `pbkeylen`) and listens for status on
 port `8081`. The environment variable `SRT_BONDING_STATUS_PORT` moves that port; it is

@@ -696,6 +696,7 @@ scenario_passphrase() {
     check "data flows over the encrypted path" forwarding demo/enc
     check "an accepted caller adds no rejection line" bash -c \
         "[ \"\$(grep -c 'Rejected handshake' '$WORK/g.log')\" = '$rejected_before' ]"
+    check "a config file brings no deprecation warning" bash -c "! grep -q deprecated '$WORK/g.log'"
     check "the passphrase never appears in the log afterwards either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
 }
 
@@ -749,6 +750,8 @@ EOF
     GPID=$!
     PIDS+=("$GPID")
     check "the relay starts from two URIs" wait_for 5 status
+    check "the log says once that the two-URI form is deprecated" bash -c \
+        "[ \"\$(grep -c 'two-URI command line is deprecated' '$WORK/g.log')\" = 1 ]"
     check "the passphrase is not logged in URI mode either" bash -c "! grep -q '$PASSPHRASE' '$WORK/g.log'"
     check "nor left readable in the process's command line" bash -c \
         "tr '\\0' ' ' </proc/$GPID/cmdline | grep -q 'passphrase=\\*\\*\\*' && ! grep -q '$PASSPHRASE' /proc/$GPID/cmdline"

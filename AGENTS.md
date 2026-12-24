@@ -31,7 +31,8 @@ Bunryu is a consumer you cannot see from this repo, so these are interfaces:
   leg disappears from `legs[]`). Adding a field is safe; anything else is a
   breaking change ([ADR 0003](docs/adr/0003-bunryu-compatibility-contract.md)).
 - **The `goryu.json` keys** (six required, and the optional `output_passphrase` and
-  `publish_hook`; `reader_port` replaces the output keys) and the two-URI command line.
+  `publish_hook`; `reader_port` replaces the output keys) and the two-URI command line
+  (deprecated: add nothing to it).
 
 ## Highest priority: stability and reliability
 
