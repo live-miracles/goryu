@@ -60,6 +60,12 @@
 #define LISTEN_BACKLOG 64
 #define MAX_EVENTS 16
 
+/* An error on the listener that stays, such as no file descriptors left, would otherwise be
+ * retried and logged as fast as the loop turns: 1.8 million lines in a few seconds when every
+ * srt_accept was made to fail. The pause is the reader port's. */
+#define LISTENER_ERROR_PAUSE_MS 100
+static log_limit_t g_listener_log = LOG_LIMIT("Listener error", 3, 60000);
+
 #ifndef RELAY_VERSION
 #define RELAY_VERSION "dev"
 #endif
@@ -78,6 +84,18 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
 
     char opt_error[256];
     if (apply_srt_opts(srv, query, opt_error, sizeof opt_error) != 0) {
+        set_last_errorf("input socket: %s", opt_error);
+        relay_logf("input socket: %s\n", opt_error);
+        srt_close(srv);
+        return SRT_INVALID_SOCK;
+    }
+
+    /* A caller that leaves while it is queued is taken off libsrt's queue, but the listener
+     * still counts as ready. A blocking srt_accept then held the main thread, shutdown
+     * included, until the next caller. */
+    const int off = 0;
+    if (set_srt_flag(srv, SRTO_RCVSYN, "rcvsyn", &off, sizeof off, opt_error, sizeof opt_error) !=
+        0) {
         set_last_errorf("input socket: %s", opt_error);
         relay_logf("input socket: %s\n", opt_error);
         srt_close(srv);
@@ -113,6 +131,25 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
     return srv;
 }
 
+static void listener_failed(const char *op) {
+    const char *reason = srt_getlasterror_str();
+    set_last_errorf("%s: %s", op, reason);
+    if (log_limit_allow(&g_listener_log)) relay_logf("%s: %s\n", op, reason);
+    sleep_ms(LISTENER_ERROR_PAUSE_MS);
+}
+
+/* A connection (a socket or a group) inherits the listener's mode, and a session waits in its
+ * receive: without this it would spin. So one that cannot be set is not served. */
+static int make_blocking(SRTSOCKET conn) {
+    const int on = 1;
+    char opt_error[256];
+    if (set_srt_flag(conn, SRTO_RCVSYN, "rcvsyn", &on, sizeof on, opt_error, sizeof opt_error) == 0)
+        return 0;
+    set_last_errorf("accepted connection: %s", opt_error);
+    if (log_limit_allow(&g_listener_log)) relay_logf("accepted connection: %s\n", opt_error);
+    return -1;
+}
+
 /* Accepts connections until the process is asked to stop; each one becomes a
  * session thread. */
 static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
@@ -121,7 +158,7 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
         SRT_EPOLL_EVENT ev[MAX_EVENTS];
         int n = srt_epoll_uwait(ep, ev, MAX_EVENTS, 1000);
         log_limit_tick();
-        if (n <= 0) continue;
+        if (n < 0) listener_failed("srt_epoll_uwait");
 
         for (int i = 0; i < n && relay_running(); ++i) {
             if (ev[i].fd != srv) continue;
@@ -130,8 +167,12 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
             int plen = (int)sizeof peer;
             SRTSOCKET conn = srt_accept(srv, (struct sockaddr *)&peer, &plen);
             if (conn == SRT_INVALID_SOCK) {
-                set_last_errorf("srt_accept: %s", srt_getlasterror_str());
-                relay_logf("srt_accept: %s\n", srt_getlasterror_str());
+                /* The caller left while it was queued. */
+                if (srt_getlasterror(NULL) != SRT_EASYNCRCV) listener_failed("srt_accept");
+                continue;
+            }
+            if (make_blocking(conn) != 0) {
+                srt_close(conn);
                 continue;
             }
             session_spawn(conn, target, hook, &peer);

@@ -430,10 +430,14 @@ static void test_parse_uri_buffers(void) {
     CHECK_STR(host, "0123456");
     CHECK(parse_uri("verylongscheme://h:1", scheme, sizeof scheme, host, sizeof host, &port, query,
                     sizeof query) == -1);
-    /* a long query is cut to the buffer and stays terminated */
+    /* a query that does not fit is refused, never cut: the end may be the passphrase */
     CHECK(parse_uri("srt://h:1?aaaaaaaaaaaaaaaaaaaa", scheme, sizeof scheme, host, sizeof host,
-                    &port, query, sizeof query) == 0);
-    CHECK(strlen(query) == sizeof query - 1);
+                    &port, query, sizeof query) == -2);
+    CHECK(parse_uri("srt://h:1?12345678", scheme, sizeof scheme, host, sizeof host, &port, query,
+                    sizeof query) == -2);
+    CHECK(parse_uri("srt://h:1?1234567", scheme, sizeof scheme, host, sizeof host, &port, query,
+                    sizeof query) == 0);
+    CHECK_STR(query, "1234567");
     /* a NULL query buffer is allowed */
     CHECK(parse_uri("srt://h:1?x=1", scheme, sizeof scheme, host, sizeof host, &port, NULL, 0) ==
           0);

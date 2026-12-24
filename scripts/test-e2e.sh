@@ -10,7 +10,8 @@
 # tests/e2e/closing_sink.c, a downstream that accepts the handshake and then drops
 # the connection, and tests/e2e/hook_server.c, a publish hook whose answer a scenario can
 # change, are built the same way, and so is tests/e2e/reader_client.c, which opens many
-# readers on a relay in serve mode and checks what each one receives.
+# readers on a relay in serve mode and checks what each one receives. tests/e2e/accept_faults.c
+# is preloaded into a relay to make accepting a connection fail.
 #
 #   bash scripts/test-e2e.sh [scenario ...]    (default: all but the load test, which
 #                                               scripts/test-load.sh runs)
@@ -32,6 +33,7 @@ JOBS="${E2E_JOBS:-1}"
 CLOSING_SINK="$REPO_DIR/objs/closing-sink"
 HOOK_SERVER="$REPO_DIR/objs/hook-server"
 READER_CLIENT="$REPO_DIR/objs/reader-client"
+ACCEPT_FAULTS="$REPO_DIR/objs/accept-faults"
 
 for tool in ffmpeg curl jq ss; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: $tool is required" >&2; exit 2; }
@@ -236,7 +238,7 @@ exited_within() { # exited_within <pid> <seconds>
 
 # --- bonded input -----------------------------------------------------------
 
-# build_test_tool <name>: builds tests/e2e/<name with - as _>.c into objs/<name>
+# build_test_tool <name> [gcc options]: builds tests/e2e/<name with - as _>.c into objs/<name>
 # with the image that scripts/build-local.sh makes.
 build_test_tool() {
     local name="$1" sha
@@ -247,7 +249,7 @@ build_test_tool() {
     docker image inspect "$image" >/dev/null 2>&1 || { echo "  (image $image is missing: run scripts/build-local.sh)"; return 1; }
     mkdir -p "$REPO_DIR/objs"
     docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_DIR":/w -w /w "$image" \
-        sh -c "gcc -O2 -Wall -Wextra -o objs/$name tests/e2e/${name//-/_}.c \$(pkg-config --cflags --libs srt) -lpthread" \
+        sh -c "gcc -O2 -Wall -Wextra ${*:2} -o objs/$name tests/e2e/${name//-/_}.c \$(pkg-config --cflags --libs srt) -lpthread" \
         >"$WORK/$name-build.log" 2>&1 || { cat "$WORK/$name-build.log"; return 1; }
     echo "$sha" >"$REPO_DIR/objs/$name.sha"
 }
@@ -401,6 +403,84 @@ scenario_status_idle_client() {
     kill -TERM "$GPID"
     check "SIGTERM with an idle status client attached exits within 6 s" exited_within "$GPID" 6
 }
+
+# cpu_ms <pid>: the processor time it has used
+cpu_ms() { awk -v hz="$(getconf CLK_TCK)" '{sub(/.*\) /, ""); print int(($12 + $13) * 1000 / hz)}' "/proc/$1/stat"; }
+stays_calm() { # stays_calm <pid>: uses less than a quarter of a core for 2 s
+    local before after
+    before="$(cpu_ms "$1")"; sleep 2; after="$(cpu_ms "$1")"
+    echo "used $((after - before)) ms in 2 s" >&2
+    ((after - before < 500))
+}
+log_lines_at_most() { # log_lines_at_most <n> <pattern> <log>
+    local n; n="$(grep -c -- "$2" "$3")"
+    echo "$n lines" >&2
+    ((n <= $1))
+}
+lowest_free_fd() { local fd=0; while [[ -e "/proc/$1/fd/$fd" ]]; do fd=$((fd + 1)); done; echo "$fd"; }
+
+# No free file descriptor for a status client: it stays queued, so the port stays ready.
+scenario_status_no_fds() {
+    ports 69
+    write_config "$WORK/c.json" ""
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    check "status answers" status
+    local limit; limit="$(ulimit -Sn)"
+    check "the relay is left no file descriptor" prlimit --pid "$GPID" --nofile="$(lowest_free_fd "$GPID"):"
+    check "status does not answer" bash -c "! curl -fsS --max-time 1 http://127.0.0.1:$STATUS/status"
+    check "the failure is logged" log_has "status accept(): Too many open files" "$WORK/g.log"
+    check "the relay does not spin" stays_calm "$GPID"
+    check "nor flood the log" log_lines_at_most 3 "status accept()" "$WORK/g.log"
+    check "the limit is lifted" prlimit --pid "$GPID" --nofile="$limit:"
+    check "status answers again" wait_for 5 status
+    kill -TERM "$GPID"
+    check "SIGTERM still ends the relay" exited_within "$GPID" 6
+}
+
+start_faulty_goryu() { # start_faulty_goryu <fault>; sets GPID. See tests/e2e/accept_faults.c
+    write_config "$WORK/c.json" ""
+    ACCEPT_FAULT="$1" LD_PRELOAD="$ACCEPT_FAULTS" LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$WORK/c.json" >"$WORK/g.log" 2>&1 &
+    GPID=$!
+    PIDS+=("$GPID")
+    check "the relay starts" wait_for 5 status
+}
+
+# A caller that leaves while it is queued: nothing is left to accept, and the accept loop
+# must not wait for the next caller. It sends nothing, because libsrt keeps a caller queued
+# until what it sent has been read.
+accept_departed() { # accept_departed <plain|bonded>
+    local type=broadcast
+    [[ "$1" == bonded ]] || type=plain
+    start_sink
+    start_faulty_goryu late
+    start_kind "$1" demo/key
+    check "a publisher is served" wait_for 15 active_and_connected demo/key
+    # The listener does not block and a session does: one that inherited it would spin.
+    check "its session does not spin" stays_calm "$GPID"
+    kill -TERM "$PUB_PID"
+    check "its session ends" wait_for 15 no_stream demo/key
+    check "another caller connects and leaves at once" env LD_LIBRARY_PATH="$LIB_DIR" \
+        timeout 3 "$BONDED" --port "$IN" --streamid demo/gone --type "$type" --locals 127.0.0.1 </dev/null
+    sleep 5
+    check "it never became a session" log_lacks "streamid=demo/gone" "$WORK/g.log"
+    kill -TERM "$GPID"
+    check "SIGTERM ends the relay with no further caller" exited_within "$GPID" 6
+}
+scenario_accept_departed() { ports 70; accept_departed plain; }
+scenario_bonded_accept_departed() { ports 71; accept_departed bonded; }
+
+accept_errors() { # accept_errors <fault> <the call that fails>
+    start_faulty_goryu "$1"
+    start_pub demo/key
+    check "the failure is logged" wait_for 10 log_has "$2: " "$WORK/g.log"
+    check "the relay does not spin" stays_calm "$GPID"
+    check "nor flood the log" log_lines_at_most 3 "$2: " "$WORK/g.log"
+    check "status still answers" status
+    kill -TERM "$GPID"
+    check "SIGTERM ends the relay" exited_within "$GPID" 6
+}
+scenario_accept_fails() { ports 72; accept_errors fail srt_accept; }
+scenario_accept_poll_fails() { ports 73; accept_errors poll srt_epoll_uwait; }
 
 scenario_forward() {
     ports 2
@@ -1824,6 +1904,7 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
+    status_no_fds accept_departed bonded_accept_departed accept_fails accept_poll_fails
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
@@ -1857,14 +1938,17 @@ keep_logs() { # keep_logs <scenario>
     find "$WORK" -maxdepth 1 -type f \( -name '*.log' -o -name '*.json' \) -exec cp -t "$E2E_KEEP/$1" {} +
 }
 
-skipped() { [[ "${E2E_SKIP_BONDED:-0}" == 1 && ("$1" == bonded* || "$1" == churn) ]]; }
+# shutdown_silent has a bonded publisher beside its plain one.
+is_bonded() { [[ "$1" == bonded* || "$1" == churn || "$1" == shutdown_silent ]]; } # is_bonded <scenario>
+skipped() { [[ "${E2E_SKIP_BONDED:-0}" == 1 ]] && is_bonded "$1"; }
 
 # Builds the programs in tests/e2e/ that a scenario runs.
 build_tools_for() { # build_tools_for <scenario>
-    if [[ "$1" == bonded* || "$1" == churn || "$1" == *serve* ]]; then build_bonded_caller || return 1; fi
+    if is_bonded "$1" || [[ "$1" == *serve* || "$1" == accept_departed ]]; then build_bonded_caller || return 1; fi
     if [[ "$1" == *serve* ]]; then build_test_tool reader-client || return 1; fi
     if [[ "$1" == downstream_drops || "$1" == *hook* ]]; then build_test_tool closing-sink || return 1; fi
     if [[ "$1" == *hook* ]]; then build_test_tool hook-server || return 1; fi
+    if [[ "$1" == *accept_* ]]; then build_test_tool accept-faults -shared -fPIC -ldl || return 1; fi
 }
 
 # --- in parallel ------------------------------------------------------------

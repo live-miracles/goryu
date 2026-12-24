@@ -43,6 +43,8 @@ typedef struct file_config {
  * reads "abc" as 0 and "10x" as 10. */
 int parse_number(const char *text, size_t len, int max);
 
+/* Splits scheme://host:port?query. Returns 0, -1 for a URI that is not one, or -2 when only
+ * the query does not fit: it is never cut, because what is lost could be the passphrase. */
 int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
               int *port, char *query, size_t query_sz);
 int get_param(const char *query, const char *key, char *val, size_t val_sz);
