@@ -404,6 +404,35 @@ scenario_status_idle_client() {
     check "SIGTERM with an idle status client attached exits within 6 s" exited_within "$GPID" 6
 }
 
+# The relay used to read 1024 bytes and close, which reset the connection of a client with more
+# to send: long cookies, say. One that sends its request slowly gets the 2 s all the same.
+status_with_header() { # status_with_header <bytes>
+    curl -fsS --max-time 5 -H "X-Pad: $(printf '%*s' "$1" '' | tr ' ' x)" "http://127.0.0.1:$STATUS/status" | jq -e .pid
+}
+slow_status_client() { # sends a header line forever, a byte every 0.2 s
+    ( exec 3<>"/dev/tcp/127.0.0.1/$STATUS"; trap '' PIPE
+      printf 'GET /status HTTP/1.1\r\nX-Pad: ' >&3
+      for ((i = 0; i < 100; i++)); do printf x >&3 || exit 0; sleep 0.2; done ) 2>/dev/null &
+    PIDS+=("$!")
+    sleep 0.3
+}
+scenario_status_requests() {
+    ports 76
+    write_config "$WORK/c.json" ""
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    local bytes
+    for bytes in 900 1100 4000 30000; do
+        check "a request with a header of $bytes bytes is answered whole" status_with_header "$bytes"
+    done
+    check "a request sent in two parts is answered whole" bash -c \
+        "exec 3<>/dev/tcp/127.0.0.1/$STATUS; printf 'GET / HTTP/1.1\r\n' >&3; sleep 0.5; printf 'Host: a\r\n\r\n' >&3; timeout 3 cat <&3 | grep -q streamStates"
+    slow_status_client
+    check "a client that never ends its request holds the endpoint for about 2 s" wait_for 4 status
+    slow_status_client
+    kill -TERM "$GPID"
+    check "SIGTERM with such a client attached exits within 6 s" exited_within "$GPID" 6
+}
+
 # cpu_ms <pid>: the processor time it has used
 cpu_ms() { awk -v hz="$(getconf CLK_TCK)" '{sub(/.*\) /, ""); print int(($12 + $13) * 1000 / hz)}' "/proc/$1/stat"; }
 stays_calm() { # stays_calm <pid>: uses less than a quarter of a core for 2 s
@@ -437,8 +466,9 @@ scenario_status_no_fds() {
     check "SIGTERM still ends the relay" exited_within "$GPID" 6
 }
 
-start_faulty_goryu() { # start_faulty_goryu <fault>; sets GPID. See tests/e2e/accept_faults.c
-    write_config "$WORK/c.json" ""
+# start_faulty_goryu <fault> [write_serve_config]; sets GPID. See tests/e2e/accept_faults.c
+start_faulty_goryu() {
+    "${2:-write_config}" "$WORK/c.json" ""
     ACCEPT_FAULT="$1" LD_PRELOAD="$ACCEPT_FAULTS" LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$WORK/c.json" >"$WORK/g.log" 2>&1 &
     GPID=$!
     PIDS+=("$GPID")
@@ -481,6 +511,19 @@ accept_errors() { # accept_errors <fault> <the call that fails>
 }
 scenario_accept_fails() { ports 72; accept_errors fail srt_accept; }
 scenario_accept_poll_fails() { ports 73; accept_errors poll srt_epoll_uwait; }
+
+# The reader port, whose errors have their own limit.
+serve_accept_errors() { # serve_accept_errors <fault> <the call that fails>
+    start_faulty_goryu "$1" write_serve_config
+    start_readers one demo/key
+    check "the failure is logged" wait_for 10 log_has "reader port: $2: " "$WORK/g.log"
+    check "the relay does not spin" stays_calm "$GPID"
+    check "nor flood the log" log_lines_at_most 3 "reader port: $2: " "$WORK/g.log"
+    kill -TERM "$GPID"
+    check "SIGTERM ends the relay" exited_within "$GPID" 6
+}
+scenario_serve_accept_fails() { ports 74; serve_accept_errors fail srt_accept; }
+scenario_serve_accept_poll_fails() { ports 75; serve_accept_errors poll srt_epoll_uwait; }
 
 scenario_forward() {
     ports 2
@@ -1904,7 +1947,7 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     bonded_abrupt_end long_output_streamid status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
-    status_no_fds accept_departed bonded_accept_departed accept_fails accept_poll_fails
+    status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_fails serve_accept_poll_fails
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")

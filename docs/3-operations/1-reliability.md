@@ -249,8 +249,8 @@ per second for 16 minutes, which loaded a small host enough to starve
 failure impossible for libsrt's lines, whatever triggers the next burst. Goryu's
 own lines are not capped: they come once per connection or per downstream retry.
 Callers that fail the handshake ([below](#rejected-handshakes)), publishers refused by
-the [publish hook](#publish-hook), a hook that fails before a reconnect, errors on the publisher
-and status ports (3 lines a minute each) and [readers](#readers) are the exceptions,
+the [publish hook](#publish-hook), a hook that fails before a reconnect, errors on the publisher,
+reader and status ports (3 lines a minute each) and [readers](#readers) are the exceptions,
 and have their own limits. Every limit counts what it left out in a line of that form, within
 about a second of the window's end, and at shutdown.
 

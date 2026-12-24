@@ -159,6 +159,13 @@ static void test_a_refused_uri_never_echoes_its_passphrase(void) {
                      NULL, &o, err) == -1);
     CHECK(strstr(err, "Bad input URI: "));
     CHECK(!strstr(err, "abcdefghij"));
+    /* nor what follows a bare "&" in it, or one that is not where an option belongs */
+    CHECK(parse_uris("srt://0.0.0.0:0?passphrase=placeholder&TAILTAIL", "srt://127.0.0.1:10080",
+                     NULL, &o, err) == -1);
+    CHECK(strstr(err, "Bad input URI: ") && !strstr(err, "TAILTAIL"));
+    CHECK(parse_uris("srt://0.0.0.0:10081", "srt://127.0.0.1/passphrase=placeholder", NULL, &o,
+                     err) == -1);
+    CHECK(strstr(err, "Bad output URI: ") && !strstr(err, "placeholder"));
     CHECK(parse_uris("srt://0.0.0.0:10081", "srt://127.0.0.1:99999999999?passphrase=0123456789",
                      NULL, &o, err) == -1);
     CHECK(strstr(err, "Bad output URI: "));
@@ -191,6 +198,16 @@ static void check_uri_accepted(const char *query) {
     snprintf(out, sizeof out, "srt://127.0.0.1:10080?%s", query);
     CHECK(parse_uris(in, out, NULL, &o, err) == 0);
     CHECK_STR(err, "");
+}
+
+/* It ends the value where it is decoded: a passphrase that starts with one was empty, which
+ * means no encryption. */
+static void test_a_uri_option_with_a_nul_byte_is_refused(void) {
+    static const char *const refused[] = {"passphrase=%00placeholder-0123",
+                                          "passphrase=placeholder-0123%00456", "streamid=a%00b"};
+    for (size_t i = 0; i < sizeof refused / sizeof refused[0]; ++i)
+        check_uri_refused(refused[i], "an option must not contain %00");
+    check_uri_accepted("passphrase=placeholder%2500"); /* a "%" and two zeros */
 }
 
 static void test_a_uri_option_with_a_bad_value_is_refused(void) {
@@ -370,6 +387,7 @@ int main(void) {
     test_two_uris();
     test_a_uri_must_be_srt_and_well_formed();
     test_a_refused_uri_never_echoes_its_passphrase();
+    test_a_uri_option_with_a_nul_byte_is_refused();
     test_a_uri_option_with_a_bad_value_is_refused();
     test_a_uri_option_goryu_does_not_know_is_refused();
     test_a_uri_with_too_long_a_query_is_refused();
