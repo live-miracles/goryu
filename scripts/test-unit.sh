@@ -1,17 +1,10 @@
 #!/usr/bin/env bash
-# Unit tests for the modules that do not need libsrt: config and URI parsing,
-# the command line, the retry backoff, the status JSON, the telemetry rules, the stream
-# state table, a session's place in the relay (the tracker, against a fake clock and a
-# recorded srt_close), a session's connection to its publisher and to the downstream
-# (scripted transports, fake clock), the two clocks, the deadline-bound send and the log
-# line, the log line for a refused handshake, asking the publish hook (a real TCP server on
-# loopback), the readers of serve mode (scripted transport, fake clock), a whole session, the
-# limits on repeated log lines. Needs only gcc
-# and setarch (util-linux).
+# Unit tests for the modules that do not need libsrt; what each test covers is at its top.
+# Needs only gcc and setarch (util-linux).
 #
 # Built like the release (gcc, -Wall -Wextra, here with -Werror) under
 # AddressSanitizer and UndefinedBehaviorSanitizer; the tests with threads also under
-# ThreadSanitizer.
+# ThreadSanitizer. UNIT_JOBS sets how many are built and run at a time (default: one per CPU).
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -45,23 +38,49 @@ declare -A SOURCES=(
     [test_output]="src/output.c src/backoff.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c src/net.c"
 )
 
-status=0
-for test in "${!SOURCES[@]}"; do
-    bin="$OUT/$test"
-    # shellcheck disable=SC2086
-    (cd "$REPO_DIR" && gcc "${WARN[@]}" "${INCLUDES[@]}" "${SANITIZE[@]}" "tests/unit/$test.c" ${SOURCES[$test]} -o "$bin")
-    echo "== $test"
-    "$bin" || status=1
-done
-
 # AddressSanitizer cannot see a data race or a lock taken in the wrong order, so the tests
-# that start threads run again under ThreadSanitizer. setarch -R turns off address
-# randomisation, which ThreadSanitizer cannot start with on kernels that randomise more bits.
-for test in test_tracker test_tracker_threads test_publish_hook test_readers_threads test_session; do
-    bin="$OUT/$test-tsan"
+# that start threads run again under ThreadSanitizer.
+THREADED=(test_tracker test_tracker_threads test_publish_hook test_readers_threads test_session)
+
+JOBS="${UNIT_JOBS:-$(nproc)}"
+[[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: UNIT_JOBS must be a positive number" >&2; exit 2; }
+cd "$REPO_DIR"
+
+# run_test <test> [tsan]: builds and runs one; its output and exit code go to files in $OUT
+run_test() {
+    local bin="$OUT/$1${2:+-$2}" rc=0 sanitize=("${SANITIZE[@]}") run=()
+    if [[ "${2:-}" == tsan ]]; then
+        sanitize=(-fsanitize=thread -g -O1)
+        # Turns off address randomisation, which ThreadSanitizer cannot start with on kernels
+        # that randomise more bits.
+        run=(setarch -R)
+    fi
     # shellcheck disable=SC2086
-    (cd "$REPO_DIR" && gcc "${WARN[@]}" "${INCLUDES[@]}" -fsanitize=thread -g -O1 "tests/unit/$test.c" ${SOURCES[$test]} -o "$bin")
-    echo "== $test (ThreadSanitizer)"
-    setarch -R "$bin" || status=1
+    { gcc "${WARN[@]}" "${INCLUDES[@]}" "${sanitize[@]}" "tests/unit/$1.c" ${SOURCES[$1]} -o "$bin" &&
+        "${run[@]}" "$bin"; } >"$bin.out" 2>&1 || rc=$?
+    echo "$rc" >"$bin.rc"
+}
+
+mapfile -t names < <(printf '%s\n' "${!SOURCES[@]}" | sort)
+runs=("${names[@]}" "${THREADED[@]/%/ tsan}")
+running=0
+for run in "${runs[@]}"; do
+    ((running < JOBS)) || { wait -n || true; running=$((running - 1)); }
+    # shellcheck disable=SC2086
+    run_test $run &
+    running=$((running + 1))
 done
-exit $status
+wait
+
+failed=()
+for run in "${runs[@]}"; do
+    echo "== $run"
+    cat "$OUT/${run/ /-}.out"
+    # No exit code means the run itself was killed.
+    [[ "$(cat "$OUT/${run/ /-}.rc" 2>/dev/null)" == 0 ]] || failed+=("$run")
+done
+if ((${#failed[@]})); then
+    printf 'FAILED: %s\n' "${failed[@]}"
+    exit 1
+fi
+echo "all ${#runs[@]} test runs passed"

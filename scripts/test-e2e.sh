@@ -5,7 +5,7 @@
 # Plain SRT callers are ffmpeg. Bonded input is simulated with
 # tests/e2e/bonded_caller.c: a libsrt socket-group caller whose legs use different
 # loopback source addresses (127.0.0.1 and 127.0.0.2), which gives the relay two
-# distinct peers on one machine. It is built once into objs/ with the image that
+# distinct peers on one machine. It is built into objs/ (again when its source changes) with the image that
 # scripts/build-local.sh makes; E2E_SKIP_BONDED=1 skips the bonded scenarios.
 # tests/e2e/closing_sink.c, a downstream that accepts the handshake and then drops
 # the connection, and tests/e2e/hook_server.c, a publish hook whose answer a scenario can
@@ -239,9 +239,9 @@ exited_within() { # exited_within <pid> <seconds>
 # build_test_tool <name>: builds tests/e2e/<name with - as _>.c into objs/<name>
 # with the image that scripts/build-local.sh makes.
 build_test_tool() {
-    local name="$1" source="$REPO_DIR/tests/e2e/${1//-/_}.c"
-    [[ -x "$REPO_DIR/objs/$name" && "$REPO_DIR/objs/$name" -nt "$source" &&
-        "$REPO_DIR/objs/$name" -nt "$REPO_DIR/tests/e2e/numbered_ts.h" ]] && return 0
+    local name="$1" sha
+    sha="$(bash "$REPO_DIR/scripts/source-sha.sh" "tests/e2e/${1//-/_}.c" tests/e2e/numbered_ts.h)" || return 1
+    [[ -x "$REPO_DIR/objs/$name" && "$(cat "$REPO_DIR/objs/$name.sha" 2>/dev/null)" == "$sha" ]] && return 0
     command -v docker >/dev/null 2>&1 || { echo "  (docker is needed to build $name)"; return 1; }
     local image="goryu-dev:${SRT_TAG:-$(sed -n 's/^ARG SRT_TAG=//p' "$REPO_DIR/scripts/goryu.Dockerfile")}"
     docker image inspect "$image" >/dev/null 2>&1 || { echo "  (image $image is missing: run scripts/build-local.sh)"; return 1; }
@@ -249,6 +249,7 @@ build_test_tool() {
     docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_DIR":/w -w /w "$image" \
         sh -c "gcc -O2 -Wall -Wextra -o objs/$name tests/e2e/${name//-/_}.c \$(pkg-config --cflags --libs srt) -lpthread" \
         >"$WORK/$name-build.log" 2>&1 || { cat "$WORK/$name-build.log"; return 1; }
+    echo "$sha" >"$REPO_DIR/objs/$name.sha"
 }
 build_bonded_caller() { [[ -n "${BONDED_CALLER_PATH:-}" ]] || build_test_tool bonded-caller; }
 
@@ -964,7 +965,9 @@ hook_decides() { # hook_decides <plain|bonded>
     start_kind "$1" demo/yes
     check "a publisher the hook allows is forwarded" wait_for 10 active_and_connected demo/yes
     check "bytes keep growing" forwarding demo/yes
-    check "the hook was asked once per publisher" bash -c "[ \$(wc -l <'$WORK/hook.log') -eq 2 ]"
+    # Only the allowed one is counted. A refused group can be asked about twice: when its first
+    # leg is closed before the second connects, the second is a publisher of its own.
+    check "the hook was asked once about the publisher it allows" hook_requests_for demo/yes 1
     hook_answers 403
     check "a later refusal does not touch a running stream" forwarding demo/yes
     check "the hook's path and query are not in the relay's log" log_lacks sekret "$WORK/g.log"
@@ -1121,6 +1124,11 @@ hook_revokes_a_live_stream() { # hook_revokes_a_live_stream <plain|bonded>
     check "the stream is gone" no_stream demo/live
     check "the hook was asked once more" hook_requests_are 2
     check "and no reconnect was tried" log_lacks "srt_connect failed" "$WORK/g.log"
+}
+hook_requests_for() { # hook_requests_for <streamid> <expected number>
+    local n; n="$(grep -c "\"streamid\":\"$1\"" "$WORK/hook.log")"
+    echo "asked $n time(s) about $1" >&2
+    ((n == $2))
 }
 hook_requests_are() { [[ "$(wc -l <"$WORK/hook.log")" -eq "$1" ]]; }
 scenario_hook_revoked() { ports 36; hook_revokes_a_live_stream plain; }
@@ -1824,9 +1832,19 @@ for name in "${SELECTED[@]}"; do
 done
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: E2E_JOBS must be a positive number" >&2; exit 2; }
 
+# A run against a binary that is not built from src/ says nothing about src/. GORYU_PATH is
+# somebody else's build on purpose. Asked once: a scenario running in parallel is this script again.
+STALE=""
+if [[ -z "${GORYU_PATH:-}" && -z "${E2E_CHILD:-}" &&
+    "$(cat "$BIN.sha" 2>/dev/null)" != "$(bash "$REPO_DIR/scripts/source-sha.sh" src)" ]]; then
+    STALE="WARNING: objs/goryu was not built from the current src/; run scripts/build-local.sh"
+    echo "$STALE" >&2
+fi
+
 summary() {
     echo
     echo "passed: $PASS, failed: $FAIL"
+    [[ -z "$STALE" ]] || echo "$STALE"
     if ((FAIL > 0)); then
         printf '  - %s\n' "${FAILED[@]}"
         exit 1
@@ -1879,7 +1897,7 @@ if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
     done
     for name in "${SELECTED[@]}"; do
         ((${#RUNNING[@]} >= JOBS)) && reap_one
-        E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
+        E2E_CHILD=1 E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
         RUNNING[$!]="$name"
     done
     while ((${#RUNNING[@]})); do reap_one; done

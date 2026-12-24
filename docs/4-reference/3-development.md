@@ -16,6 +16,7 @@ The local build compiles libsrt 1.5.6 with bonding in Docker and produces
 bash scripts/run.sh          # runs ./objs/goryu with ./goryu.json
 bash scripts/format.sh       # format src/ and tests/ (clang-format 21)
 bash scripts/format.sh check # check only, as CI does
+bash scripts/check-secrets.sh # no passphrase in goryu.json, only placeholder addresses
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
@@ -30,23 +31,14 @@ a `streamStates` field and the pid of the process it started.
 
 ### Tests
 
-- **Unit tests** (`tests/unit/`) cover the code that needs no libsrt: config and
-  URI parsing, the passphrase rules and redaction, the retry backoff, the JSON
-  writers, the deadline-bound send (over a socketpair), the telemetry rules (a libsrt
-  reading is a struct), the status JSON with every null rule in both modes, the stream state
-  table (its log and clocks stubbed), the two clocks (monotonic and wall), a session's place in the relay (the tracker: the
-  duplicate wait, takeover and release against a fake clock and a recorded `srt_close`,
-  built with a stand-in `srt/srt.h` from `tests/unit/fake/`), a session's connection to
-  its publisher (the input: the streamid and its fallback, how a receive failure is
-  told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule, the question before a reconnect and the healthy period
-  over a scripted transport and the same fake clock), the command line (every
-  way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), the readers of serve mode (who gets what, the waiting, slow and count limits and what the status API is told about them, over a scripted transport and a fake clock), a whole session (the hook before the claim, the claim before the downstream or the readers, the reason and totals of its close line, in both modes), and the log line (control characters replaced, a long line cut, the limits on lines that repeat). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
-  under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start threads run
-  again under ThreadSanitizer; `test_tracker_threads` is there for it: a second of sessions
-  that register, sample, take each other over and shut down at once, where the scripted
-  threads of `test_tracker` never contend, and `test_readers_threads` does the same for readers
-  that come and go under sending sessions. A new check
-  goes in the matching `tests/unit/test_*.c`.
+- **Unit tests** (`tests/unit/`) cover the code that needs no libsrt; the comment at the top of
+  each says what it covers. A module that only needs libsrt's types is built with the stand-in
+  `srt/srt.h` in `tests/unit/fake/`, and time and connections are scripted, so a retry schedule
+  or a takeover runs without waiting. Each test is built with the release's `gcc -Wall -Wextra`
+  plus `-Werror`, under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start
+  threads run again under ThreadSanitizer. `test_tracker_threads` and `test_readers_threads` exist
+  for that run: the scripted threads of the other tests never contend for a lock. A new check goes
+  in the matching `tests/unit/test_*.c`, and a new file in the list in `scripts/test-unit.sh`.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
   work dir, so a running relay is not touched. They need `ffmpeg` with SRT, `curl`,
@@ -76,8 +68,8 @@ a `streamStates` field and the pid of the process it started.
   passphrase, SIGTERM, a vanished caller, a main/backup group (`bonded_backup`: the standby
   is idle and takes over when the main leg is closed) and a flapping leg (`bonded_flap`:
   its join and leave log lines are limited, then summarised); `churn` repeats connect/disconnect
-  and checks that file descriptors and threads do not grow. The caller is built once
-  into `objs/bonded-caller` with the Docker image `scripts/build-local.sh` makes;
+  and checks that file descriptors and threads do not grow. The caller is built
+  into `objs/bonded-caller`, and again when its source changes, with the Docker image `scripts/build-local.sh` makes;
   `E2E_SKIP_BONDED=1` skips these scenarios. What it cannot do is real network
   conditions: loss, jitter, latency or a physical link failing, so the per-leg loss
   and retransmission counters are only checked for presence, not for values.
@@ -115,7 +107,8 @@ a `streamStates` field and the pid of the process it started.
   [Reliability](../3-operations/1-reliability.md#how-many-readers), so update those after a
   run that changes them. Its messages are 1316 bytes, as encoders send (`--full 1`): the load is per packet, and
   the varying ones of the other scenarios are 1.75 times as many. The readers and the
-  publisher need several cores of their own. Logs go to `objs/load/`.
+  publisher need several cores of their own, so the script refuses to start while another load test
+  runs on the machine. Logs go to `objs/load/`.
 - **ThreadSanitizer, end to end.** To run the scenarios against an instrumented relay, build
   `src/*.c` with `-fsanitize=thread -g -O1` in the `goryu-dev` image (linking libsrt and
   libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.0` from the image
@@ -146,6 +139,7 @@ change. GitHub pauses scheduled workflows after 60 days without repository activ
 It runs:
 
 - **Format check:** `clang-format` over the C sources and tests. The version is pinned (21.1.8, installed with `pipx`) and `scripts/format.sh` refuses another major version, because 18 and 21 format macro braces differently and a mismatch fails CI for code that passes locally.
+- **Secrets check:** `scripts/check-secrets.sh`, in the same job: `goryu.json` has no passphrase and every IPv4 address is a placeholder.
 - **Unit tests:** `scripts/test-unit.sh`.
 - **Build, smoke and end-to-end tests:** the Docker build, `scripts/smoke-test.sh`,
   then `scripts/test-e2e.sh` with three scenarios at a time.

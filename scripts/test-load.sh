@@ -7,8 +7,9 @@
 #   bash scripts/test-load.sh [plain|bonded ...]    (default: bonded plain)
 #
 # LOAD_SECONDS and LOAD_RUN_SECONDS change the length (at least 7 publishers) and the time
-# each publisher sends.
-# Logs go to objs/load/<scenario>/. Needs what scripts/test-e2e.sh needs.
+# each publisher sends (20 or more: readers come and go only until 15 s before its end).
+# Logs go to objs/load/<scenario>/. Needs what scripts/test-e2e.sh needs, and flock. Refuses to
+# start while another load test runs.
 set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -22,6 +23,11 @@ for kind in "${@:-bonded plain}"; do
         esac
     done
 done
+# Two at once overload a laptop: every healthy reader lost packets, which looks like a bug in
+# the relay. The lock is for the whole machine, so it also covers other checkouts. The
+# programs of the test inherit it, so it lasts until the last of them is gone.
+exec 9>"/tmp/goryu-load-test-$(id -u).lock"
+flock -n 9 || { echo "ERROR: another load test is running on this machine; run them one after the other" >&2; exit 2; }
 mkdir -p "$REPO_DIR/objs/load"
 # Not /tmp, which is often a small tmpfs.
 export TMPDIR="$REPO_DIR/objs/load" E2E_KEEP="${E2E_KEEP:-$REPO_DIR/objs/load}" E2E_JOBS=1

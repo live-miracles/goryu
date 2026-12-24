@@ -21,6 +21,7 @@ jobs:
       - uses: actions/checkout@v7
       - run: pipx install clang-format==21.1.8 # keep equal to CLANG_FORMAT_MAJOR in scripts/format.sh
       - run: bash scripts/format.sh check
+      - run: bash scripts/check-secrets.sh
 
   unit:
     name: Unit tests
