@@ -717,6 +717,7 @@ scenario_uri_mode() {
     done <<EOF
 an "&" where the "?" belongs|srt://127.0.0.1:$OUT&passphrase=$PASSPHRASE:5000
 a ";" where an "&" belongs|srt://127.0.0.1:$OUT?mode=caller;passphrase=$PASSPHRASE
+a ";" after the streamid|srt://127.0.0.1:$OUT?streamid=demo/key;passphrase=$PASSPHRASE
 an empty passphrase before the real one|srt://127.0.0.1:$OUT?passphrase=&passphrase=$PASSPHRASE
 EOF
     check "one URI alone is refused without logging its passphrase" bash -c \

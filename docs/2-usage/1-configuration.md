@@ -28,12 +28,12 @@ A mistake in a URI's options stops Goryu at startup with a `Bad input URI` or
 | `transtype` | `live` or `file` |
 | `passphrase` | 10 to 79 characters, or empty for none |
 | `mode` | `caller` or `listener`; it has no effect |
-| `streamid` | not checked at startup |
+| `streamid` | anything without `;passphrase=`, which is a `;` typed for a `&`; its length is not checked at startup |
 
 Any other name is refused too, such as a misspelled `latencey`, and so are an option given
 twice, options longer than 1023 bytes in all, any value with `%00` in it, and a host that is
 not a name or an IPv4 address. Write a `&` inside a value as `%26`: what follows a bare one
-is taken for the next option.
+is taken for the next option. A `;` can stay as it is, or be written as `%3B`.
 These are the options of Goryu's own command line. An encoder's settings are not
 affected.
 
