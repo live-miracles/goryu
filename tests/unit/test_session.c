@@ -13,10 +13,12 @@
 #include "../../src/stats.h"
 #include "../../src/stream_state.h"
 #include "../../src/tracker.h"
+#include "fake_clock.h"
+#include "fake_log.h"
+#include "fake_srt_close.h"
 #include "test.h"
 
 #include <arpa/inet.h>
-#include <stdarg.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -26,46 +28,12 @@
 /* The test sets everything up before session_spawn and reads it after tracker_wait_all, so
  * only one thread at a time uses what is below. */
 
-/* ---- stubs for runtime.c, log.c and libsrt ---- */
-
-static long long g_now;
-static int g_running;
-long long now_ms(void) {
-    return g_now;
-}
-long long wall_ms(void) {
-    return g_now + 1700000000000LL;
-}
-int relay_running(void) {
-    return g_running;
-}
-void sleep_ms(int ms) {
-    g_now += ms;
-}
-
-static char g_log[32][512];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    CHECK(g_log_count < 32);
-    if (g_log_count < 32) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-static int logged(const char *text) {
-    int n = 0;
-    for (int i = 0; i < g_log_count; ++i)
-        if (strstr(g_log[i], text)) ++n;
-    return n;
-}
+/* ---- what a test reacts to ---- */
 
 static int g_connected;
-static int g_closed[200];
 static void (*g_on_input_close)(void);
-int srt_close(SRTSOCKET u) {
-    ++g_closed[u];
-    if (u == CONN && g_on_input_close) g_on_input_close();
-    return 0;
+static void input_closed(SRTSOCKET sock) {
+    if (sock == CONN && g_on_input_close) g_on_input_close();
 }
 
 /* ---- the scripted publisher ---- */
@@ -229,7 +197,8 @@ static void reset(const char *streamid) {
     g_now = 1000;
     g_running = g_connected = 1;
     g_log_count = 0;
-    memset(g_closed, 0, sizeof g_closed);
+    fake_close_reset();
+    g_on_close = input_closed;
     g_on_input_close = NULL;
     snprintf(g_conn_streamid, sizeof g_conn_streamid, "%s", streamid);
     g_step_count = g_next_step = 0;

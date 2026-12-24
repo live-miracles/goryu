@@ -1951,6 +1951,13 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 SELECTED=("${@:-${ALL[@]}}")
+# A scenario left out of ALL never runs, and two on one port number fail only in parallel.
+for name in $(compgen -A function scenario_); do
+    [[ " ${ALL[*]} serve_load bonded_serve_load " == *" ${name#scenario_} "* ]] ||
+        { echo "ERROR: ${name#scenario_} is not in ALL" >&2; exit 2; }
+done
+[[ -z "$(grep -oE 'ports [0-9]+' "$REPO_DIR/scripts/test-e2e.sh" | sort | uniq -d)" ]] ||
+    { echo "ERROR: two scenarios have the same port number" >&2; exit 2; }
 for name in "${SELECTED[@]}"; do
     declare -F "scenario_$name" >/dev/null || { echo "ERROR: no scenario named $name" >&2; exit 2; }
 done
@@ -1982,16 +1989,14 @@ keep_logs() { # keep_logs <scenario>
 }
 
 # shutdown_silent has a bonded publisher beside its plain one.
-is_bonded() { [[ "$1" == bonded* || "$1" == churn || "$1" == shutdown_silent ]]; } # is_bonded <scenario>
+is_bonded() { [[ "$1" == bonded* || "$1" == churn || "$1" == shutdown_silent || "$1" == serve_duplicate ]]; } # is_bonded <scenario>
 skipped() { [[ "${E2E_SKIP_BONDED:-0}" == 1 ]] && is_bonded "$1"; }
 
-# Builds the programs in tests/e2e/ that a scenario runs.
-build_tools_for() { # build_tools_for <scenario>
-    if is_bonded "$1" || [[ "$1" == *serve* || "$1" == accept_departed ]]; then build_bonded_caller || return 1; fi
-    if [[ "$1" == *serve* ]]; then build_test_tool reader-client || return 1; fi
-    if [[ "$1" == downstream_drops || "$1" == *hook* ]]; then build_test_tool closing-sink || return 1; fi
-    if [[ "$1" == *hook* ]]; then build_test_tool hook-server || return 1; fi
-    if [[ "$1" == *accept_* ]]; then build_test_tool accept-faults -shared -fPIC -ldl || return 1; fi
+# Builds the programs in tests/e2e/. All of them for any scenario: they are built once and
+# kept, and a list of who needs which went stale without anyone noticing.
+build_tools() {
+    build_bonded_caller && build_test_tool reader-client && build_test_tool closing-sink &&
+        build_test_tool hook-server && build_test_tool accept-faults -shared -fPIC -ldl
 }
 
 # --- in parallel ------------------------------------------------------------
@@ -2018,10 +2023,7 @@ reap_one() {
 if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
     [[ -z "$(printf '%s\n' "${SELECTED[@]}" | sort | uniq -d)" ]] ||
         { echo "ERROR: a scenario is named twice; its ports would clash with E2E_JOBS" >&2; exit 2; }
-    for name in "${SELECTED[@]}"; do
-        # A build that fails is reported by the scenarios that need it.
-        skipped "$name" || build_tools_for "$name" || break
-    done
+    build_tools || true # a failure is reported by each scenario
     for name in "${SELECTED[@]}"; do
         ((${#RUNNING[@]} >= JOBS)) && reap_one
         E2E_CHILD=1 E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
@@ -2040,7 +2042,7 @@ for name in "${SELECTED[@]}"; do
     echo "== $name"
     WORK="$ROOT/$name"
     rm -rf "$WORK"; mkdir "$WORK" # empty also when a scenario is named twice
-    if ! build_tools_for "$name"; then
+    if ! build_tools; then
         FAIL=$((FAIL + 1)); FAILED+=("$name: its test programs could not be built"); echo "  FAIL  the test programs are available"
         continue
     fi

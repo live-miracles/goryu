@@ -37,13 +37,15 @@ a `streamStates` field and the pid of the process it started.
   `srt/srt.h` in `tests/unit/fake/`, and time and connections are scripted, so a retry schedule
   or a takeover runs without waiting. Each test is built with the release's `gcc -Wall -Wextra`
   plus `-Werror`, under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start
-  threads run again under ThreadSanitizer. `test_tracker_threads` and `test_readers_threads` exist
+  threads run again under ThreadSanitizer. The fakes that several tests share (the clock, the log
+  and `srt_close`) are the `fake_*.h` headers there. `test_tracker_threads` and `test_readers_threads` exist
   for that run: the scripted threads of the other tests never contend for a lock. A new check goes
   in the matching `tests/unit/test_*.c`, and a new file in the list in `scripts/test-unit.sh`.
 - **End-to-end tests** (`scripts/test-e2e.sh`) start the relay, a downstream and
   ffmpeg publishers on spare ports (`E2E_BASE_PORT`, default 24000) and a private
   work dir, so a running relay is not touched. They need `ffmpeg` with SRT, `curl`,
-  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`), and take about seven minutes one at a
+  `jq` and `ss` (plus Docker to build the programs in `tests/e2e/`, all of them on the first run of any
+  scenario), and take about seven minutes one at a
   time, or two with `E2E_JOBS=4`, which runs four scenarios at once (each has its own ports).
   A scenario with a failed check prints the relay's last 40 log lines, the tails of the
   publisher, downstream sink and bonded caller logs, and the status
@@ -52,7 +54,8 @@ a `streamStates` field and the pid of the process it started.
   `BONDED_CALLER_PATH` runs another build of the bonded caller. The status response is also
   printed at the scenario's first failed check, since by the end the session is gone and
   a race (a bonded leg still joining) is no longer visible. Pass scenario names to run some; `ALL` near the end of
-  the script lists them.
+  the script lists them; the script refuses to run if a scenario is missing there or two use the
+  same port number.
 - **Config and status edge cases.** `bad_config` refuses malformed files (a duplicate key,
   a nested object, text after the object, a missing comma) and `unknown_key` checks that a
   misspelled key starts the relay and is named in the log. `status_idle_client` opens a

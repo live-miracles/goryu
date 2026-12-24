@@ -5,43 +5,15 @@
 
 #include "../../src/log_limit.h"
 #include "../../src/readers.h"
+#include "fake_clock.h"
+#include "fake_log.h"
+#include "fake_srt_close.h"
 #include "test.h"
 
-#include <stdarg.h>
-
-/* ---- stubs for what readers.c takes from libsrt, log.c and runtime.c ---- */
-
-static long long g_now, g_start;
-long long now_ms(void) {
-    return g_now;
-}
 /* Another clock, so a test sees which one a time came from. */
 #define WALL_OFFSET 5000000
-long long wall_ms(void) {
-    return g_now + WALL_OFFSET;
-}
-
 #define SOCKS 2000
-static int g_closed[SOCKS];
-int srt_close(SRTSOCKET u) {
-    ++g_closed[u];
-    return 0;
-}
-
-static char g_log[4000][256];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (g_log_count < 4000) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-static int logged(const char *text) {
-    int n = 0;
-    for (int i = 0; i < g_log_count; ++i)
-        if (strstr(g_log[i], text)) ++n;
-    return n;
-}
+static long long g_start;
 
 /* ---- the scripted transport ---- */
 
@@ -78,7 +50,8 @@ static void reset(void) {
     g_start = g_now += 1000000; /* the log windows of the last test have ended */
     g_log_count = 0;
     g_sends_after_close = 0;
-    memset(g_closed, 0, sizeof g_closed);
+    fake_close_reset();
+    g_wall_offset = WALL_OFFSET;
     memset(g_got, 0, sizeof g_got);
     memset(g_send_result, 0, sizeof g_send_result);
     memset(g_lost, 0, sizeof g_lost);
