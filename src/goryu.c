@@ -183,8 +183,9 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
  * listener so no session starts, wait for the reader thread, which closes the readers
  * and their listener (sessions may still be sending), close every session's sockets and
  * wait for the session threads, then join the status thread, release libsrt and count the
- * log lines that were left out. ep is -1 when no epoll was created. Every way out of main
- * after the listener is open goes through here, so the order is written once. */
+ * log lines that were left out. ep is -1 when no epoll was created, and serving is 0 when
+ * the reader thread did not start. Every way out of main after the listener is open goes
+ * through here, so the order is written once. */
 static void shutdown_relay(SRTSOCKET srv, int ep, int serving) {
     relay_request_stop();
     if (ep >= 0) srt_epoll_release(ep);
@@ -288,8 +289,7 @@ int main(int argc, char *argv[]) {
 
     if (serving) {
         if (reader_server_start(opts.reader_port) != 0) {
-            srt_close(srv);
-            srt_cleanup();
+            shutdown_relay(srv, -1, 0); /* 0: there is no reader thread to wait for */
             return 1;
         }
         relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d), serving readers on "
