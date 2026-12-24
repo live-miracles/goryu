@@ -305,20 +305,21 @@ static void test_serving_passes_every_packet_on(void) {
     CHECK(active_streams() == 0);
 }
 
-/* Data and idle both sample, so a silent stream's legs are still followed. */
+/* Data and idle both sample, so a silent stream's legs are still followed, and the end does,
+ * so a leg that left in the last second is still logged. */
 static void test_the_counters_are_sampled_on_every_turn(void) {
     reset("cam");
     then(INPUT_DATA, "p1", NULL);
     then(INPUT_IDLE, NULL, NULL);
     forward();
-    CHECK(g_samples - g_final_samples == 2);
+    CHECK(g_samples - g_final_samples == 2 && g_final_samples == 1);
     CHECK(g_sampled_out == 100); /* the last one, while the output is still open */
 
     reset("cam");
     then(INPUT_DATA, "p1", NULL);
     then(INPUT_IDLE, NULL, NULL);
     serve();
-    CHECK(g_samples - g_final_samples == 2);
+    CHECK(g_samples - g_final_samples == 2 && g_final_samples == 1);
     CHECK(g_sampled_out == SRT_INVALID_SOCK);
 }
 
