@@ -3,6 +3,7 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <netinet/in.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,6 +46,35 @@ static log_limit_t g_accept_log =
 static int g_status_port = 8081;
 static long long g_started_at_ms = 0;
 static int g_serving = 0;
+
+/* No real request comes near it; the end of a longer one is left unread. */
+#define STATUS_REQUEST_MAX 65536
+
+/* Reads the request up to the empty line that ends it, and ignores what it says. It has to be
+ * read: closing a socket with bytes unread resets the connection, and the client may lose the
+ * reply. All of it gets STATUS_CLIENT_TIMEOUT_S, however slowly it comes. Returns 1 to answer
+ * (also a request that is late or cut off), 0 when the client closed without sending any, or -1
+ * when it sent none in time. */
+static int read_request(int client_fd) {
+    long long deadline = now_ms() + STATUS_CLIENT_TIMEOUT_S * 1000;
+    int total = 0;
+    int newlines = 0; /* in a row, "\r" aside */
+    while (total < STATUS_REQUEST_MAX) {
+        long long left = deadline - now_ms();
+        struct pollfd pfd = {.fd = client_fd, .events = POLLIN};
+        if (left <= 0 || poll(&pfd, 1, (int)left) <= 0) return total > 0 ? 1 : -1;
+
+        char buf[1024];
+        ssize_t n = recv(client_fd, buf, sizeof buf, MSG_DONTWAIT);
+        if (n <= 0) return total > 0 ? 1 : (int)n;
+        total += (int)n;
+        for (ssize_t i = 0; i < n; ++i) {
+            if (buf[i] == '\n' && ++newlines == 2) return 1;
+            if (buf[i] != '\n' && buf[i] != '\r') newlines = 0;
+        }
+    }
+    return 1;
+}
 
 /* Returns 0 when the whole response was sent, -1 when it was not (the client
  * stopped reading, or the connection failed). The response is built in memory first
@@ -151,17 +181,13 @@ static void *status_http_main(void *arg) {
             continue;
         }
 
-        struct timeval client_tv = {STATUS_CLIENT_TIMEOUT_S, 0};
-        setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &client_tv, sizeof client_tv);
-
-        char req[1024];
-        ssize_t req_len = recv(client, req, sizeof req, 0);
+        int request = read_request(client);
         const char *problem = NULL;
-        if (req_len < 0) {
+        if (request < 0) {
             problem = "sent no request";
-        } else if (req_len > 0 && write_status_response(client) != 0) {
+        } else if (request > 0 && write_status_response(client) != 0) {
             problem = "did not read the response";
-        } /* req_len == 0: the client closed without a request (a port probe); nothing to say */
+        } /* request == 0: the client closed without a request (a port probe); nothing to say */
         if (problem && log_limit_allow(&g_client_log)) {
             relay_logf("Status client %s within %d s, dropped\n", problem, STATUS_CLIENT_TIMEOUT_S);
         }

@@ -64,6 +64,11 @@ static int check_uri_options(const char *query, const char *which, char *err, si
                     "(write a \"&\" in a value as %%26)",
                     which);
     }
+    if (strstr(query, "%00")) {
+        /* It would end the value there: a passphrase that starts with it is empty, and an empty
+         * one means no encryption. */
+        return fail(err, err_sz, "Bad %s URI: an option must not contain %%00", which);
+    }
     for (size_t i = 0; i < sizeof latencies / sizeof latencies[0]; ++i) {
         /* the SRT handshake carries it in 16 bits */
         if (get_param(query, latencies[i], val, sizeof val) &&
@@ -99,9 +104,8 @@ static int split_srt_uri(const char *uri, const char *which, char *host, size_t 
                     query_sz - 1);
     }
     if (rc != 0) {
-        char redacted[2048];
-        redact_srt_uri(uri, redacted, sizeof redacted);
-        return fail(err, err_sz, "Bad %s URI: %s", which, redacted);
+        /* Not shown, not even redacted: where a passphrase ends in it is a guess. */
+        return fail(err, err_sz, "Bad %s URI: expected srt://host:port, then ?options", which);
     }
     if (strcmp(scheme, "srt") != 0) {
         return fail(err, err_sz, "%s URI must use srt://", which[0] == 'i' ? "Input" : "Output");

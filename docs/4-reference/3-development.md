@@ -82,9 +82,10 @@ a `streamStates` field and the pid of the process it started.
   real encoder pass, because it rarely has a packet to send inside those 50 ms. It is
   built into `objs/closing-sink` like the bonded caller.
 - **A port that fails** is made with `tests/e2e/accept_faults.c`, a library preloaded into the
-  relay: `accept_fails` and `accept_poll_fails` check that an error that stays neither spins nor
+  relay: `*accept_fails` and `*accept_poll_fails` check that an error that stays neither spins nor
   floods the log, and `*accept_departed` that a caller that left before it was accepted cannot hold
-  up shutdown. `status_no_fds` takes away the relay's file descriptors instead.
+  up shutdown. `status_no_fds` takes away the relay's file descriptors instead, and `status_requests`
+  sends the status port long, split and endless requests.
 - **A publish hook** is `tests/e2e/hook_server.c`: an HTTP server that logs each request
   and answers with the status in a file, or never (`hang`), so a scenario changes the
   answer while the relay runs. The `*hook*` scenarios cover plain and bonded publishers,

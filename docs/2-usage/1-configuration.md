@@ -30,7 +30,7 @@ A mistake in a URI's options stops Goryu at startup with a `Bad input URI` or
 | `mode`, `streamid` | not checked at startup; `mode` has no effect |
 
 Any other name is refused too, such as a misspelled `latencey`, and so are options longer
-than 1023 bytes in all. Write a `&` inside a
+than 1023 bytes in all, and any value with `%00` in it. Write a `&` inside a
 value as `%26`: what follows a bare one is taken for the next option.
 These are the options of Goryu's own command line. An encoder's settings are not
 affected.
