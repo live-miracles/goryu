@@ -1,9 +1,7 @@
 #include "relay_options.h"
 
-#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "relay_config.h"
@@ -42,12 +40,6 @@ static int uri_names_are_known(const char *query) {
     return 1;
 }
 
-/* Digits and nothing else, up to max. */
-static int is_number_up_to(const char *text, long max) {
-    size_t len = strlen(text);
-    return len > 0 && strspn(text, "0123456789") == len && strtol(text, NULL, 10) <= max;
-}
-
 static int is_one_of(const char *text, const char *const *allowed) {
     for (; *allowed; ++allowed) {
         if (strcmp(text, *allowed) == 0) return 1;
@@ -56,7 +48,7 @@ static int is_one_of(const char *text, const char *const *allowed) {
 }
 
 /* The two-URI form takes SRT options straight from the query strings, so they are checked
- * here like the config file's keys: apply_srt_opts would read a latency of "abc" as 0. */
+ * here like the config file's keys, before libsrt sees them. */
 static int check_uri_options(const char *query, const char *which, char *err, size_t err_sz) {
     static const char *const on_off[] = {"0", "1", NULL};
     static const char *const key_lengths[] = {"0", "16", "24", "32", NULL};
@@ -74,7 +66,8 @@ static int check_uri_options(const char *query, const char *which, char *err, si
     }
     for (size_t i = 0; i < sizeof latencies / sizeof latencies[0]; ++i) {
         /* the SRT handshake carries it in 16 bits */
-        if (get_param(query, latencies[i], val, sizeof val) && !is_number_up_to(val, 65535)) {
+        if (get_param(query, latencies[i], val, sizeof val) &&
+            parse_number(val, strlen(val), 65535) < 0) {
             return fail(err, err_sz,
                         "Bad %s URI: \"%s\" must be a whole number of milliseconds, 0 to 65535",
                         which, latencies[i]);
@@ -125,12 +118,9 @@ static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, c
 
 /* A port number and nothing else. */
 static int parse_port(const char *text, int *port) {
-    char *end = NULL;
-    errno = 0;
-    long v = strtol(text, &end, 10);
-    if (end == text || *end != '\0' || errno == ERANGE || v < 1 || v > 65535) return 0;
-    if (text[0] < '0' || text[0] > '9') return 0; /* no sign and no leading space */
-    *port = (int)v;
+    int v = parse_number(text, strlen(text), 65535);
+    if (v < 1) return 0;
+    *port = v;
     return 1;
 }
 

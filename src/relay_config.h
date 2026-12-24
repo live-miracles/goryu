@@ -38,6 +38,11 @@ typedef struct file_config {
     char unknown_key[64];
 } file_config_t;
 
+/* The number that the first len bytes of text are, or -1 unless they are all digits, at
+ * least one, and the number is at most max. For text from outside, instead of atoi, which
+ * reads "abc" as 0 and "10x" as 10. */
+int parse_number(const char *text, size_t len, int max);
+
 int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
               int *port, char *query, size_t query_sz);
 int get_param(const char *query, const char *key, char *val, size_t val_sz);
