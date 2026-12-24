@@ -14,6 +14,7 @@
  *                 [--drop-leg INDEX --drop-after SECONDS]
  *                 [--add-local IP --add-after SECONDS]
  *                 [--flap-leg INDEX --flap-interval SECONDS --flap-toggles N]
+ *                 [--reconnect SECONDS]
  *                 [--type broadcast|backup|plain] [--weights W,W,...]
  *                 [--sequence KBPS] [--messages N] [--hold SECONDS]
  *                 [--burst N --pause SECONDS] [--full 1]
@@ -23,8 +24,8 @@
  * idle until it becomes unstable. The default is broadcast, where every leg carries
  * everything.
  *
- * --type plain sends over one ordinary connection instead of a group (--locals and the leg
- * options do not apply).
+ * --type plain sends over one ordinary connection instead of a group, from the first --locals
+ * address if there is one (the leg options do not apply).
  *
  * --sequence sends the numbered stream of numbered_ts.h at that rate instead of stdin, for
  * --messages messages (default: until killed), then keeps the connection up for --hold
@@ -34,6 +35,9 @@
  *
  * --flap-leg closes the leg, then reconnects it, then closes it again, every
  * --flap-interval seconds, N times in all: a link that keeps going up and down.
+ *
+ * --reconnect looks at the legs every SECONDS and connects again those that libsrt has given
+ * up, as an encoder does when a link has failed. The stream goes on meanwhile.
  */
 
 #include <arpa/inet.h>
@@ -138,11 +142,32 @@ static void settle_legs(SRTSOCKET group, SRT_SOCKGROUPCONFIG *cfg, const struct 
     fprintf(stderr, "bonded_caller: %d leg(s) still pending after 5 s, sending anyway\n", pending);
 }
 
+/* Connects the broken legs again, without waiting for them: the stream must not stop for a
+ * link that is still down. A leg left stuck (see settle_legs) is closed, and connected again
+ * the next time. */
+static void reconnect_legs(SRTSOCKET group, SRT_SOCKGROUPCONFIG *cfg, const struct sockaddr_in *src,
+                           int legs, const struct sockaddr_in *target) {
+    for (int i = 0; i < legs; ++i) {
+        SRT_SOCKSTATUS st = srt_getsockstate(cfg[i].id);
+        if (st == SRTS_CONNECTED && member_state(group, cfg[i].id) == SRT_GST_PENDING)
+            srt_close(cfg[i].id);
+        if (st < SRTS_BROKEN) continue;
+        SRT_SOCKGROUPCONFIG again = srt_prepare_endpoint(
+            (const struct sockaddr *)&src[i], (const struct sockaddr *)target, sizeof *target);
+        again.weight = cfg[i].weight;
+        fprintf(stderr, "bonded_caller: leg %d is broken, connecting it again\n", i);
+        if (srt_connect_group(group, &again, 1) == SRT_ERROR)
+            fprintf(stderr, "bonded_caller: leg %d: %s\n", i, srt_getlasterror_str());
+        else
+            cfg[i].id = again.id;
+    }
+}
+
 int main(int argc, char **argv) {
     const char *host = "127.0.0.1";
     const char *streamid = "";
     const char *passphrase = "";
-    const char *locals = "127.0.0.1,127.0.0.2";
+    const char *locals = NULL;
     const char *add_local = NULL;
     int port = 0;
     int latency = -1;
@@ -152,6 +177,7 @@ int main(int argc, char **argv) {
     int flap_leg = -1;
     double flap_interval = 1.5;
     int flap_toggles = 0;
+    double reconnect = 0;
     const char *type = "broadcast";
     const char *weights = "";
     int sequence_kbps = 0;
@@ -190,6 +216,8 @@ int main(int argc, char **argv) {
             flap_interval = atof(v);
         else if (!strcmp(k, "--flap-toggles"))
             flap_toggles = atoi(v);
+        else if (!strcmp(k, "--reconnect"))
+            reconnect = atof(v);
         else if (!strcmp(k, "--type"))
             type = v;
         else if (!strcmp(k, "--weights"))
@@ -243,7 +271,7 @@ int main(int argc, char **argv) {
     SRT_SOCKGROUPCONFIG cfg[MAX_LEGS];
     int legs = 0;
     char list[256];
-    snprintf(list, sizeof list, "%s", locals);
+    snprintf(list, sizeof list, "%s", locals ? locals : "127.0.0.1,127.0.0.2");
     for (char *tok = strtok(list, ","); tok && legs < MAX_LEGS; tok = strtok(NULL, ",")) {
         src[legs] = make_addr(tok, 0);
         cfg[legs] = srt_prepare_endpoint((struct sockaddr *)&src[legs], (struct sockaddr *)&target,
@@ -264,11 +292,14 @@ int main(int argc, char **argv) {
     }
 
     if (plain) {
+        if (locals && srt_bind(group, (struct sockaddr *)&src[0], sizeof src[0]) == SRT_ERROR)
+            die("srt_bind");
         if (srt_connect(group, (struct sockaddr *)&target, sizeof target) == SRT_ERROR)
             die("srt_connect");
         fprintf(stderr, "bonded_caller: connected, plain\n");
         drop_leg = flap_leg = -1;
         add_local = NULL;
+        reconnect = 0;
     } else {
         if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
         fprintf(stderr, "bonded_caller: connected, %d leg(s)\n", legs);
@@ -279,6 +310,7 @@ int main(int argc, char **argv) {
     int dropped = 0, added = 0;
     int flap_done = 0, flap_leg_up = 1;
     double next_flap_at = flap_interval;
+    double next_reconnect_at = reconnect;
     char buf[TS_CHUNK];
     long long sent = 0;
     uint64_t run = (uint64_t)getpid() << 32 | (uint64_t)(start * 1000);
@@ -318,6 +350,11 @@ int main(int argc, char **argv) {
             }
             ++flap_done;
             next_flap_at = t + flap_interval;
+        }
+
+        if (reconnect > 0 && t >= next_reconnect_at) {
+            reconnect_legs(group, cfg, src, legs, &target);
+            next_reconnect_at = t + reconnect;
         }
 
         size_t n;

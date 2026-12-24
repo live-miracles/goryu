@@ -98,7 +98,8 @@ run on loopback, `forwardedBytes` read 472,444, 708,008 and 933,044 at 8, 12
 and 16 seconds, with the leg dropped at 9.
 
 Loopback legs do not lose packets or add jitter. This shows leg handling and
-deduplication, not how bonding behaves on a failing real link.
+deduplication; `scripts/test-links.sh` runs the same sender over links with loss, jitter and
+an outage.
 
 ## Real links
 

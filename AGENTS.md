@@ -113,14 +113,16 @@ the pages are written.
 
 ## Testing
 
-Three layers, all run by CI (details in `docs/4-reference/3-development.md`):
+Four layers, all run by CI (details in `docs/4-reference/3-development.md`):
 
 - `bash scripts/test-unit.sh` - no Docker, under a minute. Pure modules, under sanitizers.
 - `bash scripts/smoke-test.sh` (needs Docker) - rebuilds and starts the binary from `goryu.json`.
 - `E2E_JOBS=4 bash scripts/test-e2e.sh` (needs ffmpeg, jq, Docker) - the relay with real
   publishers, downstreams and readers. One scenario at a time it comes close to a 10-minute command limit.
+- `bash scripts/test-links.sh` (needs Docker, and `sch_netem` in the kernel) - bonded input over
+  links with loss, jitter and an outage, made with `tc netem` in containers.
 
-Run all three for a code change. A change to how packets reach readers also needs the load test,
+Run all four for a code change. A change to how packets reach readers also needs the load test,
 `bash scripts/test-load.sh`, which is too long for CI (its header says how long). Rules:
 
 - For a bug fix, write the failing test first and confirm it fails for the right
@@ -133,9 +135,10 @@ Run all three for a code change. A change to how packets reach readers also need
 - For a change to session, retry or shutdown code, also try the failure by hand
   with `run-goryu` and say what you saw.
 - Bonded input is simulated by `tests/e2e/bonded_caller.c` (legs on 127.0.0.1 and
-  127.0.0.2). It covers legs, dedup, takeover and shutdown, but not packet loss,
-  jitter or a real link failing: a change to loss, retransmission or latency
-  handling still needs a test on real links, and you should say so if you could not.
+  127.0.0.2), and on links that lose, delay and reorder packets or go dead by
+  `test-links.sh`. Neither has bursts of loss, a link short of bandwidth or real
+  interfaces: a change to loss, retransmission or latency handling still needs a test on
+  real links, and you should say so if you could not.
 - Reproduce a bug on both kinds of input. The first bonded-takeover test failed
   while the plain one passed, which is how a long-standing bug was found.
 - Account for every failed check in a red CI run by name, on `master` too, and tell the user. A
@@ -145,7 +148,7 @@ Run all three for a code change. A change to how packets reach readers also need
 
 Before committing, review the complete diff for bugs, regressions, unsafe
 assumptions and unintended changes. Run `bash scripts/format.sh` for any change to
-`src/` or `tests/`, `bash scripts/check-calls.sh` for one to `src/`, `bash scripts/check-secrets.sh` always, and the three test layers for every code change. A documentation-only change needs
+`src/` or `tests/`, `bash scripts/check-calls.sh` for one to `src/`, `bash scripts/check-secrets.sh` always, and the four test layers for every code change. A documentation-only change needs
 no build; check by eye that relative links and anchors resolve.
 
 Committing, pushing a branch and opening a PR are fine as part of the task. A

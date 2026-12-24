@@ -21,6 +21,7 @@ bash scripts/check-calls.sh  # no atoi, perror or direct stderr in src/
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
+bash scripts/test-links.sh   # bonded input over links with loss, jitter and an outage
 bash scripts/test-load.sh    # 100 readers in serve mode; long, not in CI
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
@@ -74,9 +75,22 @@ a `streamStates` field and the pid of the process it started.
   its join and leave log lines are limited, then summarised); `churn` repeats connect/disconnect
   and checks that file descriptors and threads do not grow. The caller is built
   into `objs/bonded-caller`, and again when its source changes, with the Docker image `scripts/build-local.sh` makes;
-  `E2E_SKIP_BONDED=1` skips these scenarios. What it cannot do is real network
-  conditions: loss, jitter, latency or a physical link failing, so the per-leg loss
-  and retransmission counters are only checked for presence, not for values.
+  `E2E_SKIP_BONDED=1` skips these scenarios. Loopback loses and delays nothing; the bad-link
+  tests below are for that.
+- **Bad links** (`scripts/test-links.sh`) are the `bonded_link_*` scenarios of `test-e2e.sh`. Each
+  runs in a container of its own (`scripts/links.Dockerfile`) that has no network but loopback and
+  the `NET_ADMIN` capability, so `tc netem` can impair the legs in both directions and touches
+  neither the machine's network nor the readers' or downstream's connection. The publisher sends the
+  numbered stream, and the reader has to get every message once and in order: with heavy loss on one
+  leg (a plain publisher on the same link is the control, and has to lose messages), with loss on both
+  legs, with a link that goes dead and comes back (`--reconnect` makes the caller connect a broken
+  leg again), and with jitter within the latency. With delays beyond the latency messages are lost,
+  so what the status reports is compared with what the reader misses, and the loss has to end when
+  the links improve. The impairment is checked too, in netem's counters or in the legs' own. They need
+  the kernel module `sch_netem` and fail without it. What they do not
+  show: the loss is random and even, not the bursts of a cellular uplink, no link is short of
+  bandwidth, and nothing is routed over real interfaces, so a change to loss or latency handling
+  still deserves a run on real links.
 - **A downstream that accepts and then drops** is `tests/e2e/closing_sink.c`: a libsrt
   listener that accepts the handshake and closes the connection 50 ms later, as a
   downstream does when its own publish hook refuses the stream key. ffmpeg as a listener
@@ -153,6 +167,7 @@ It runs:
 - **Unit tests:** `scripts/test-unit.sh`.
 - **Build, smoke and end-to-end tests:** the Docker build, `scripts/smoke-test.sh`,
   then `scripts/test-e2e.sh` with three scenarios at a time.
+- **Bad links:** the Docker build, then `scripts/test-links.sh`; a failed run uploads the `links-logs` artifact.
 - **Docker image:** `scripts/test-docker.sh`.
 
 The release workflow (`release.yml`) runs that CI, builds and attests the archive,
