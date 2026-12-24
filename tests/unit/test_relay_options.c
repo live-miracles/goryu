@@ -41,6 +41,10 @@ static int parse_uris(const char *in, const char *out, const char *env, relay_op
     return parse(3, argv, env, o, err);
 }
 
+static int is(opt_int_t n, int value) {
+    return n.given && n.value == value;
+}
+
 static void test_a_config_file_gives_the_listener_and_the_downstream(void) {
     relay_options_t o;
     char err[512];
@@ -52,11 +56,14 @@ static void test_a_config_file_gives_the_listener_and_the_downstream(void) {
     CHECK(o.out_port == 10080);
     CHECK(o.status_port == 9000);
     /* the input is a listener that accepts groups, the output a caller */
-    CHECK(strstr(o.in_query, "mode=listener") && strstr(o.in_query, "groupconnect=1"));
-    CHECK(strstr(o.in_query, "latency=240") && strstr(o.in_query, "transtype=live"));
-    CHECK(strstr(o.out_query, "mode=caller") && strstr(o.out_query, "latency=200"));
-    CHECK(!strstr(o.out_query, "groupconnect"));
-    CHECK(strstr(o.in_query, "passphrase") == NULL && strstr(o.out_query, "passphrase") == NULL);
+    CHECK(is(o.in_srt.groupconnect, 1) && !o.out_srt.groupconnect.given);
+    CHECK(is(o.in_srt.latency_ms, 240) && is(o.out_srt.latency_ms, 200));
+    CHECK(o.in_srt.transtype == TRANSTYPE_LIVE && o.out_srt.transtype == TRANSTYPE_LIVE);
+    /* what the file does not say is not set, which is not the same as 0 */
+    CHECK(!o.in_srt.passphrase_given && !o.out_srt.passphrase_given);
+    CHECK(!o.in_srt.pbkeylen.given && !o.out_srt.pbkeylen.given);
+    CHECK(!o.in_srt.rcvlatency_ms.given && !o.out_srt.rcvlatency_ms.given);
+    CHECK_STR(o.out_uri_redacted, "srt://10.0.1.5:10080?mode=caller&transtype=live&latency=200");
     CHECK(o.unknown_key_count == 0 && !o.status_port_env_ignored);
     remove(path);
 }
@@ -67,24 +74,23 @@ static void test_the_passphrases_reach_their_own_side_only(void) {
     const char *path = write_config("\"passphrase\":\"input-pass-123\"",
                                     ",\"output_passphrase\":\"output-pass-456\"");
     CHECK(parse_file(path, NULL, &o, err) == 0);
-    CHECK(strstr(o.in_query, "passphrase=input-pass-123"));
-    CHECK(strstr(o.out_query, "passphrase=output-pass-456"));
-    CHECK(!strstr(o.in_query, "output-pass") && !strstr(o.out_query, "input-pass"));
+    CHECK_STR(o.in_srt.passphrase, "input-pass-123");
+    CHECK_STR(o.out_srt.passphrase, "output-pass-456");
+    CHECK(is(o.in_srt.pbkeylen, 16) && is(o.out_srt.pbkeylen, 16));
     /* what is logged at startup has neither */
-    CHECK(strstr(o.out_uri_redacted, "srt://10.0.1.5:10080?") != NULL);
-    CHECK(strstr(o.out_uri_redacted, "passphrase=<redacted>") != NULL);
-    CHECK(strstr(o.out_uri_redacted, "output-pass") == NULL);
+    CHECK_STR(o.out_uri_redacted, "srt://10.0.1.5:10080?mode=caller&transtype=live&latency=200"
+                                  "&passphrase=<redacted>&pbkeylen=16");
     remove(path);
 
     /* the output uses the input's passphrase unless output_passphrase says otherwise */
     path = write_config("\"passphrase\":\"input-pass-123\"", "");
     CHECK(parse_file(path, NULL, &o, err) == 0);
-    CHECK(strstr(o.out_query, "passphrase=input-pass-123"));
+    CHECK_STR(o.out_srt.passphrase, "input-pass-123");
     remove(path);
     path = write_config("\"passphrase\":\"input-pass-123\"", ",\"output_passphrase\":\"\"");
     CHECK(parse_file(path, NULL, &o, err) == 0);
-    CHECK(strstr(o.in_query, "passphrase=input-pass-123"));
-    CHECK(strstr(o.out_query, "passphrase") == NULL);
+    CHECK_STR(o.in_srt.passphrase, "input-pass-123");
+    CHECK(!o.out_srt.passphrase_given && !o.out_srt.pbkeylen.given);
     remove(path);
 }
 
@@ -120,12 +126,31 @@ static void test_two_uris(void) {
                      "srt://127.0.0.1:10080?mode=caller&latency=120", NULL, &o, err) == 0);
     CHECK_STR(o.in_host, "0.0.0.0");
     CHECK(o.in_port == 10081);
-    CHECK_STR(o.in_query, "mode=listener&groupconnect=1");
+    CHECK(is(o.in_srt.groupconnect, 1) && !o.in_srt.latency_ms.given);
     CHECK_STR(o.out_host, "127.0.0.1");
     CHECK(o.out_port == 10080);
-    CHECK_STR(o.out_query, "mode=caller&latency=120");
+    CHECK(is(o.out_srt.latency_ms, 120) && !o.out_srt.groupconnect.given);
+    CHECK(o.out_srt.transtype == TRANSTYPE_NOT_GIVEN && !o.out_srt.passphrase_given);
     CHECK(o.status_port == RELAY_DEFAULT_STATUS_PORT);
     CHECK_STR(o.out_uri_redacted, "srt://127.0.0.1:10080?mode=caller&latency=120");
+}
+
+static void test_every_uri_option_is_read(void) {
+    relay_options_t o;
+    char err[512];
+    CHECK(parse_uris("srt://0.0.0.0:10081?groupconnect=0&latency=0&pbkeylen=0&passphrase=",
+                     "srt://127.0.0.1:10080?transtype=file&latency=%3240&latency=9&rcvlatency=65535"
+                     "&pbkeylen=24&passphrase=p%40ss+w%26rd=12&streamid=a%2Fb",
+                     NULL, &o, err) == 0);
+    /* 0 and "" are given */
+    CHECK(is(o.in_srt.groupconnect, 0) && is(o.in_srt.latency_ms, 0) && is(o.in_srt.pbkeylen, 0));
+    CHECK(o.in_srt.passphrase_given);
+    CHECK_STR(o.in_srt.passphrase, "");
+    CHECK(o.out_srt.transtype == TRANSTYPE_FILE);
+    CHECK(is(o.out_srt.latency_ms, 240)); /* decoded, and the first one counts */
+    CHECK(is(o.out_srt.rcvlatency_ms, 65535) && is(o.out_srt.pbkeylen, 24));
+    CHECK_STR(o.out_srt.passphrase, "p@ss+w&rd=12");
+    CHECK_STR(o.out_srt.default_streamid, "a/b");
 }
 
 static void test_a_uri_must_be_srt_and_well_formed(void) {
@@ -261,7 +286,7 @@ static void test_a_uri_option_goryu_does_not_know_is_refused(void) {
 static void test_a_uri_with_too_long_a_query_is_refused(void) {
     relay_options_t o;
     char err[512];
-    char name[1100], uri[1200], pass[64];
+    char name[1100], uri[1200];
     for (int len = 1; len < (int)sizeof name; ++len) {
         memset(name, 'x', (size_t)len);
         name[len] = '\0';
@@ -271,8 +296,7 @@ static void test_a_uri_with_too_long_a_query_is_refused(void) {
         int fits = query_len <= 1023;
         CHECK(parse_uris(uri, "srt://127.0.0.1:10080", NULL, &o, err) == (fits ? 0 : -1));
         if (fits) {
-            CHECK(get_param(o.in_query, "passphrase", pass, sizeof pass));
-            CHECK_STR(pass, "placeholder-0123456789");
+            CHECK_STR(o.in_srt.passphrase, "placeholder-0123456789");
         } else {
             CHECK(strstr(err, "Bad input URI") && strstr(err, "1023") &&
                   !strstr(err, "0123456789"));
@@ -362,10 +386,10 @@ static void test_reader_port_serves_and_has_no_downstream(void) {
     CHECK(o.reader_port == 10008);
     CHECK_STR(o.out_host, "");
     CHECK(o.out_port == 0);
-    CHECK_STR(o.out_query, "");
+    CHECK(!o.out_srt.latency_ms.given && !o.out_srt.passphrase_given);
     /* the rest of the config still counts */
     CHECK(o.in_port == 10081 && o.status_port == 9000);
-    CHECK(strstr(o.in_query, "passphrase=input-pass-123"));
+    CHECK_STR(o.in_srt.passphrase, "input-pass-123");
     CHECK_STR(o.hook_host, "10.0.1.9");
     remove(path);
 
@@ -385,6 +409,7 @@ int main(void) {
     test_unknown_keys_are_passed_on_for_a_warning();
     test_a_bad_config_file_is_refused_with_its_path_and_the_key();
     test_two_uris();
+    test_every_uri_option_is_read();
     test_a_uri_must_be_srt_and_well_formed();
     test_a_refused_uri_never_echoes_its_passphrase();
     test_a_uri_option_with_a_nul_byte_is_refused();

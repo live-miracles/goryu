@@ -3,6 +3,8 @@
 
 #include <stddef.h>
 
+#include "srt_settings.h"
+
 #define RELAY_DEFAULT_STATUS_PORT 8081
 
 /* What the relay runs with, from either form of the command line: a config file, or an
@@ -10,12 +12,12 @@
 typedef struct relay_options {
     char in_host[256];
     int in_port;
-    char in_query[1024]; /* SRT socket options of the listener */
+    srt_settings_t in_srt; /* of the listener */
     /* Not 0: serve readers on this port. The out_* fields are then empty. */
     int reader_port;
     char out_host[256];
     int out_port;
-    char out_query[1024];        /* SRT socket options of the downstream connection */
+    srt_settings_t out_srt;      /* of the downstream connection */
     char out_uri_redacted[2048]; /* the downstream as it may be logged: no passphrase */
     int status_port;
     /* The publish hook, from the config file only; hook_host is "" without one. hook_path

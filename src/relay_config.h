@@ -48,8 +48,6 @@ int parse_number(const char *text, size_t len, int max);
 int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
               int *port, char *query, size_t query_sz);
 int get_param(const char *query, const char *key, char *val, size_t val_sz);
-int build_srt_uri(char *out, size_t out_sz, const char *host, int port, const char *passphrase,
-                  int include_groupconnect);
 
 /* Splits http://host[:port][/path][?query]. The port defaults to 80 and `path` gets the
  * request target, query included ("/" when there is none). Returns -1 for anything else:

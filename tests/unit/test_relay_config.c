@@ -474,41 +474,6 @@ static void test_get_param(void) {
     CHECK_STR(v, "first");
 }
 
-static void test_build_srt_uri(void) {
-    char uri[2048];
-    CHECK(build_srt_uri(uri, sizeof uri, "0.0.0.0", 10081, "", 1) == 0);
-    CHECK_STR(uri, "srt://0.0.0.0:10081?mode=listener&groupconnect=1&transtype=live&latency=240");
-    CHECK(build_srt_uri(uri, sizeof uri, "127.0.0.1", 10080, "", 0) == 0);
-    CHECK_STR(uri, "srt://127.0.0.1:10080?mode=caller&transtype=live&latency=200");
-    CHECK(build_srt_uri(uri, sizeof uri, "h", 1, NULL, 0) == 0);
-    CHECK(strstr(uri, "passphrase") == NULL);
-    CHECK(build_srt_uri(uri, sizeof uri, "h", 1, "abcdefghij", 0) == 0);
-    CHECK(strstr(uri, "&passphrase=abcdefghij&pbkeylen=16") != NULL);
-    /* reserved characters are percent-encoded and survive a round trip */
-    CHECK(build_srt_uri(uri, sizeof uri, "h", 1, "p@ss w&rd=1234", 0) == 0);
-    CHECK(strstr(uri, "passphrase=p%40ss%20w%26rd%3D1234&") != NULL);
-    char scheme[8], host[64], query[1024], back[128];
-    int port;
-    CHECK(parse_uri(uri, scheme, sizeof scheme, host, sizeof host, &port, query, sizeof query) ==
-          0);
-    CHECK(get_param(query, "passphrase", back, sizeof back) == 1);
-    CHECK_STR(back, "p@ss w&rd=1234");
-}
-
-static void test_build_srt_uri_truncation_is_an_error(void) {
-    char uri[40];
-    CHECK(build_srt_uri(uri, sizeof uri, "hostname", 1, "", 0) == -1);
-    char tiny[1];
-    CHECK(build_srt_uri(tiny, sizeof tiny, "h", 1, "", 0) == -1);
-    CHECK(build_srt_uri(NULL, 10, "h", 1, "", 0) == -1);
-    CHECK(build_srt_uri(uri, 0, "h", 1, "", 0) == -1);
-    /* the longest passphrase the config allows, fully escaped, still fits */
-    char big[2048], pass[PASSPHRASE_MAX_LEN + 1];
-    memset(pass, '%', PASSPHRASE_MAX_LEN);
-    pass[PASSPHRASE_MAX_LEN] = '\0';
-    CHECK(build_srt_uri(big, sizeof big, "h", 1, pass, 0) == 0);
-}
-
 static void test_redact_srt_uri(void) {
     char out[256];
     redact_srt_uri("srt://h:1?mode=caller&passphrase=secretvalue12&pbkeylen=16", out, sizeof out);
@@ -559,14 +524,6 @@ static void test_scrubbing_the_passphrase_from_a_command_line_uri(void) {
     /* only a parameter named passphrase */
     scrub("srt://h:1?xpassphrase=abc&streamid=passphrase=abc",
           "srt://h:1?xpassphrase=abc&streamid=passphrase=abc");
-}
-
-static void test_redacting_a_built_uri(void) {
-    char uri[2048], red[2048];
-    CHECK(build_srt_uri(uri, sizeof uri, "127.0.0.1", 10080, "my secret/pass+word", 0) == 0);
-    redact_srt_uri(uri, red, sizeof red);
-    CHECK(strstr(red, "secret") == NULL);
-    CHECK(strstr(red, "passphrase=<redacted>&pbkeylen=16") != NULL);
 }
 
 /* ---- output_passphrase ---- */
@@ -673,27 +630,6 @@ static void test_output_passphrase_wrong_types_are_errors(void) {
     CHECK(parse_out("abcdefghij12", ",\"output_passphrase\":\"abcdefgh\\\\n12\"", &cfg, NULL, 0) ==
           0);
     CHECK_STR(cfg.output_passphrase, "abcdefgh\\n12");
-}
-
-static void test_each_side_gets_its_own_uri_passphrase(void) {
-    file_config_t cfg;
-    char in_uri[512], out_uri[512], red[512];
-    CHECK(parse_out("inputpass-123", ",\"output_passphrase\":\"outputpass-456\"", &cfg, NULL, 0) ==
-          0);
-    CHECK(build_srt_uri(in_uri, sizeof in_uri, "0.0.0.0", 10081, cfg.passphrase, 1) == 0);
-    CHECK(build_srt_uri(out_uri, sizeof out_uri, "127.0.0.1", 10080, cfg.output_passphrase, 0) ==
-          0);
-    CHECK(strstr(in_uri, "passphrase=inputpass-123&pbkeylen=16") != NULL);
-    CHECK(strstr(out_uri, "passphrase=outputpass-456&pbkeylen=16") != NULL);
-    CHECK(strstr(in_uri, "outputpass") == NULL && strstr(out_uri, "inputpass") == NULL);
-    /* a plain downstream has no passphrase parameter at all */
-    CHECK(parse_out("inputpass-123", ",\"output_passphrase\":\"\"", &cfg, NULL, 0) == 0);
-    CHECK(build_srt_uri(out_uri, sizeof out_uri, "127.0.0.1", 10080, cfg.output_passphrase, 0) ==
-          0);
-    CHECK(strstr(out_uri, "passphrase") == NULL && strstr(out_uri, "pbkeylen") == NULL);
-    /* both stay out of the log */
-    redact_srt_uri(in_uri, red, sizeof red);
-    CHECK(strstr(red, "inputpass") == NULL);
 }
 
 /* ---- publish_hook ---- */
@@ -892,17 +828,13 @@ int main(void) {
     test_parse_uri_table();
     test_parse_uri_buffers();
     test_get_param();
-    test_build_srt_uri();
-    test_build_srt_uri_truncation_is_an_error();
     test_redact_srt_uri();
-    test_redacting_a_built_uri();
     test_scrubbing_the_passphrase_from_a_command_line_uri();
     test_output_passphrase_defaults_to_the_input_passphrase();
     test_output_passphrase_can_be_empty_or_different();
     test_output_passphrase_is_not_confused_with_passphrase();
     test_output_passphrase_is_validated();
     test_output_passphrase_wrong_types_are_errors();
-    test_each_side_gets_its_own_uri_passphrase();
     test_publish_hook_is_optional_and_can_be_empty();
     test_a_bad_publish_hook_names_the_key_and_never_the_value();
     test_a_publish_hook_that_is_too_long_is_refused();
