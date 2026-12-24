@@ -261,6 +261,7 @@ BOND_N=0
 # BOND_RATE=4M sends a 720p stream of that bitrate instead of the tiny default one: a
 # main/backup group only settles on a main leg when there is real traffic to judge.
 start_bonded() {
+    must_be_bonded
     local sid="$1"; shift
     local fifo="$WORK/bond$((++BOND_N)).fifo"
     mkfifo "$fifo"
@@ -282,6 +283,7 @@ start_bonded() {
 
 # The bonded counterpart of start_silent_pub: the group stays connected, no media.
 start_silent_bonded() {
+    must_be_bonded
     local sid="$1"; shift
     local fifo="$WORK/bond$((++BOND_N)).fifo"
     ensure_seed || return 1
@@ -1365,7 +1367,7 @@ start_readers() {
 # NUMBERED_RATE is in kbit/s: at 2000, 100 messages take about 0.3 s.
 start_numbered() {
     local type=broadcast sid="$2" messages="$3"
-    [[ "$1" == plain ]] && type=plain
+    if [[ "$1" == plain ]]; then type=plain; else must_be_bonded; fi
     shift 3
     LD_LIBRARY_PATH="$LIB_DIR" "$BONDED" --port "$IN" --streamid "$sid" --type "$type" \
         --sequence "${NUMBERED_RATE:-2000}" --messages "$messages" "$@" </dev/null >>"$WORK/bonded.log" 2>&1 &
@@ -2004,6 +2006,8 @@ keep_logs() { # keep_logs <scenario>
 
 # shutdown_silent has a bonded publisher beside its plain one.
 is_bonded() { [[ "$1" == bonded* || "$1" == churn || "$1" == shutdown_silent || "$1" == serve_duplicate ]]; } # is_bonded <scenario>
+# A scenario missing from it would run with E2E_SKIP_BONDED=1, so it fails always.
+must_be_bonded() { is_bonded "$CURRENT" || { echo "ERROR: $CURRENT starts a bonded publisher; add it to is_bonded" >&2; exit 2; }; }
 skipped() { [[ "${E2E_SKIP_BONDED:-0}" == 1 ]] && is_bonded "$1"; }
 
 # Builds the programs in tests/e2e/. All of them for any scenario: they are built once and

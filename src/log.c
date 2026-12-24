@@ -2,6 +2,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
 
 #include <srt/srt.h>
@@ -87,7 +88,11 @@ static void srt_log_handler(void *opaque, int level, const char *file, int line,
     if (handshake_log_filter(level, message)) return;
 
     if (log_limit_allow(&g_srt_log)) {
-        relay_logf("srt[%d] %s: %s\n", level, area ? area : "?", message ? message : "");
+        const char *text = message ? message : "";
+        /* libsrt ends it with a newline, which relay_logf would write as '?'. */
+        size_t len = strlen(text);
+        if (len > 0 && text[len - 1] == '\n') --len;
+        relay_logf("srt[%d] %s: %.*s\n", level, area ? area : "?", (int)len, text);
     }
 }
 

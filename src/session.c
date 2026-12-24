@@ -207,7 +207,7 @@ void session_spawn(SRTSOCKET conn, const output_target_t *target, const publish_
     pthread_t tid;
     if (pthread_create(&tid, NULL, session_main, args) != 0) {
         set_last_errorf("pthread_create(session) failed");
-        relay_logf("pthread_create failed\n");
+        relay_logf("pthread_create(session) failed\n");
         tracker_release(args->slot, conn);
         free(args);
         return;

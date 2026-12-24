@@ -152,6 +152,7 @@ static int open_listener(int port) {
     /* A reader that sends a passphrase is refused in the handshake; this logs it, as on the
      * publishers' port. Without it the relay still works. */
     if (srt_listen_callback(g_listener, reader_listen_hook, NULL) == SRT_ERROR) {
+        set_last_errorf("reader port: srt_listen_callback: %s", srt_getlasterror_str());
         relay_logf("reader port: srt_listen_callback: %s (rejected handshakes will not be "
                    "logged)\n",
                    srt_getlasterror_str());
