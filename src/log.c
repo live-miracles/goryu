@@ -2,13 +2,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <string.h>
 #include <time.h>
-
-#include <srt/srt.h>
-
-#include "handshake_log.h"
-#include "log_limit.h"
 
 /* The longest line written; a longer one is cut and still ends with its newline. The
  * longest streamid Goryu keeps is 1023 bytes, so no line it writes comes near it. */
@@ -49,54 +43,4 @@ void relay_logf(const char *fmt, ...) {
         if ((c < 0x20 && !(c == '\n' && i == len - 1)) || c == 0x7f) line[i] = '?';
     }
     fwrite(line, 1, len, stderr);
-}
-
-/* libsrt's own internal logging, capped at the source.
- *
- * Incident (2026-09-29): a receive-queue backlog on a bonded leg made libsrt
- * log "No room to store incoming packet"/"RCV-DROPPED" once per affected
- * packet — ~35 lines/sec sustained for 16 minutes (34k+ lines from that one
- * message class alone). On a small host that log volume alone was enough
- * CPU/IO load to starve systemd-journald, which cascaded into every
- * D-Bus-dependent service (logind, resolved, networkd) going unresponsive —
- * taking SSH and the dashboard down with it, well beyond just this relay.
- *
- * Two layers of defense:
- *  1. srt_setloglevel(LOG_ERR) below stops libsrt from even formatting/
- *     emitting anything at WARNING or below — this is what the incident's
- *     message class was tagged at, so this alone would have prevented it.
- *  2. This handler is a hard backstop for whatever's still allowed through:
- *     a flat cap on total lines per second, regardless of level or message
- *     content, so no future high-volume message class (known or not) can
- *     reproduce the same failure. Excess lines are dropped, not queued —
- *     with a one-line "N more suppressed" summary once the window rolls
- *     over, so the fact that something was noisy is still visible without
- *     the volume itself being the danger. */
-#define SRT_LOG_MAX_LINES_PER_SEC 20
-#define SRT_LOG_WINDOW_MS 1000
-
-static log_limit_t g_srt_log = LOG_LIMIT("srt", SRT_LOG_MAX_LINES_PER_SEC, SRT_LOG_WINDOW_MS);
-
-static void srt_log_handler(void *opaque, int level, const char *file, int line, const char *area,
-                            const char *message) {
-    (void)opaque;
-    (void)file;
-    (void)line;
-
-    /* A refused handshake gets its own line, with the caller's address and its own
-     * bound, so it neither takes from the cap below nor is dropped by it. */
-    if (handshake_log_filter(level, message)) return;
-
-    if (log_limit_allow(&g_srt_log)) {
-        const char *text = message ? message : "";
-        /* libsrt ends it with a newline, which relay_logf would write as '?'. */
-        size_t len = strlen(text);
-        if (len > 0 && text[len - 1] == '\n') --len;
-        relay_logf("srt[%d] %s: %.*s\n", level, area ? area : "?", (int)len, text);
-    }
-}
-
-void log_install_srt_cap(void) {
-    srt_setloglevel(LOG_ERR);
-    srt_setloghandler(NULL, srt_log_handler);
 }

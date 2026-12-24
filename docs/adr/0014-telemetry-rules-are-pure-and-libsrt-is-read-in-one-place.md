@@ -6,7 +6,7 @@ Before, whether a value was reportable was decided in `stats.c`, again in `strea
 
 ## Considered options
 
-- **Keep the rules inside `stream_state_apply_stats`, under the lock.** They cannot be unit-tested there, because `stream_state.c` logs through `log.c`, which installs libsrt's log handler.
+- **Keep the rules inside `stream_state_apply_stats`, under the lock.** They could not be unit-tested there, because `stream_state.c` logged through `log.c`, which installed libsrt's log handler at the time (`srt_log.c` does now).
 - **More end-to-end scenarios.** Each costs minutes, and a bonded input with real loss or a dead leg is only partly reproducible on loopback.
 
 ## Consequences

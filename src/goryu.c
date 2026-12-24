@@ -41,7 +41,6 @@
 
 #include <srt/srt.h>
 
-#include "handshake_log.h"
 #include "log.h"
 #include "log_limit.h"
 #include "net.h"
@@ -51,6 +50,7 @@
 #include "relay_options.h"
 #include "runtime.h"
 #include "session.h"
+#include "srt_log.h"
 #include "srt_opts.h"
 #include "status_api.h"
 #include "stream_state.h"
@@ -116,7 +116,7 @@ static SRTSOCKET open_listener(const char *host, int port, const srt_settings_t 
     /* libsrt refuses a caller with a wrong or missing passphrase inside its handshake,
      * before srt_accept returns, so this callback is the only place its address is seen. A
      * failure here only costs those log lines, so the relay starts without them. */
-    if (srt_listen_callback(srv, handshake_log_hook, NULL) == SRT_ERROR) {
+    if (srt_listen_callback(srv, srt_log_handshake_hook, NULL) == SRT_ERROR) {
         set_last_errorf("srt_listen_callback: %s", srt_getlasterror_str());
         relay_logf("srt_listen_callback: %s (rejected handshakes will not be logged)\n",
                    srt_getlasterror_str());
@@ -279,7 +279,7 @@ int main(int argc, char *argv[]) {
     /* Cap libsrt's own log volume so a receive-queue backlog or other internal
      * condition can't flood the process's log output badly enough to starve the
      * host it runs on. */
-    log_install_srt_cap();
+    srt_log_install();
 
     SRTSOCKET srv = open_listener(opts.in_host, opts.in_port, &opts.in_srt);
     if (srv == SRT_INVALID_SOCK) {
