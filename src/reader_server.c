@@ -8,13 +8,13 @@
 
 #include <srt/srt.h>
 
-#include "handshake_log.h"
 #include "log.h"
 #include "log_limit.h"
 #include "net.h"
 #include "readers.h"
 #include "relay_common.h"
 #include "runtime.h"
+#include "srt_log.h"
 #include "srt_opts.h"
 #include "stream_state.h"
 
@@ -107,12 +107,12 @@ static int set_listener_options(SRTSOCKET sock, char *err, size_t err_sz) {
  * as far as the hook, which refuses them and says so. */
 static int reader_listen_hook(void *opaque, SRTSOCKET ns, int hsversion,
                               const struct sockaddr *peer, const char *streamid) {
-    handshake_log_hook(opaque, ns, hsversion, peer, streamid);
+    srt_log_handshake_hook(opaque, ns, hsversion, peer, streamid);
     /* libsrt sets this for the connection before it calls the hook. */
     int group = 0;
     int len = (int)sizeof group;
     if (srt_getsockflag(ns, SRTO_GROUPCONNECT, &group, &len) == SRT_ERROR || !group) return 0;
-    handshake_log_refused("group");
+    srt_log_handshake_refused("group");
     return -1;
 }
 

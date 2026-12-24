@@ -43,12 +43,12 @@ Goryu can serve.
 | `status_json.c`, `json_out.c` | The status JSON written from a snapshot it is handed (pure), and the JSON writers |
 | `status_api.c` | The loopback HTTP thread around them |
 | `relay_config.c` | `goryu.json` (a strict scanner for a flat object), URI and query parsing, passphrase rules, URI redaction |
-| `handshake_log.c` | The log line for a caller libsrt rejects in the handshake: a listen callback records the address and streamid, the libsrt log handler matches the error ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)) |
+| `srt_log.c` | What libsrt logs, on its way to Goryu's log: errors only, capped for the whole process ([ADR 0007](../adr/0007-cap-libsrt-log-output-process-wide.md)), and a line with the caller's address for a handshake that is rejected: a listen callback records the address and streamid, the log handler matches the error ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)) |
 | `srt_opts.c` | Sets the SRT options that were given on a socket and reports a refused one |
 | `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it, and the publish hook's request goes through it |
 | `log_limit.c` | A kind of log line that is written at most so often, with the line that counts the rest: the limit, the lock and the summary for all of them (libsrt's own log cap, rejected handshakes, refused publishers, readers, status clients). The accept loop ticks it and shutdown flushes it |
 | `ratelimit.c` | The fixed window under it that lets a few events through and counts the rest; the telemetry rules use it directly for the leg join/leave lines |
-| `net.c`, `log.c`, `runtime.c`, `backoff.c` | Address handling; timestamped logging and the libsrt log cap; the run flag, signals and the two clocks (monotonic for every decision, wall only for status timestamps); the retry delays and one session's retry state |
+| `net.c`, `log.c`, `runtime.c`, `backoff.c` | Address handling; timestamped logging; the run flag, signals and the two clocks (monotonic for every decision, wall only for status timestamps); the retry delays and one session's retry state |
 
 A session has one slot, and it indexes both tables: the tracker's (its sockets) and
 the stream state's (its telemetry). A stream is only ever stored in its own session's
@@ -148,7 +148,7 @@ joining or leaving is logged by the stats sampler (see the
 flaps faster than that is summarised once the window ends
 (`Bonded leg events suppressed streamid=... count=N in the last 30 s`), so a bad link
 cannot flood the journal the way the libsrt messages once did. A caller libsrt
-rejects in the handshake is logged by `handshake_log.c`: a listen callback
+rejects in the handshake is logged by `srt_log.c`: a listen callback
 records the caller's address and streamid, and the libsrt log handler turns
 libsrt's rejection error into one line, with a 10 lines per second window of
 its own ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)). The

@@ -1,38 +1,13 @@
 /* A log line (src/log.c): one timestamped line per call, written whole, with any
  * control character in it replaced, so text a caller chose (a streamid) cannot end the
- * line early and forge the next one or send escape sequences to a terminal. And the cap on
- * libsrt's own lines (ADR 0007). stderr is sent to a file and read back. */
+ * line early and forge the next one or send escape sequences to a terminal. stderr is
+ * sent to a file and read back. */
 
 #include "../../src/log.h"
-#include "../../src/log_limit.h"
 #include "test.h"
 
 #include <stdlib.h>
 #include <unistd.h>
-
-#include <srt/srt.h>
-
-/* ---- stubs for what log.c takes from libsrt and runtime.c ---- */
-
-static long long g_now = 1000;
-static int g_level = -1;
-static SRT_LOG_HANDLER_FN *g_handler;
-
-long long now_ms(void) {
-    return g_now;
-}
-/* The real one is tested in test_handshake_log.c. */
-int handshake_log_filter(int level, const char *message) {
-    (void)level;
-    return message && strstr(message, "rejecting") != NULL;
-}
-void srt_setloglevel(int ll) {
-    g_level = ll;
-}
-void srt_setloghandler(void *opaque, SRT_LOG_HANDLER_FN *handler) {
-    (void)opaque;
-    g_handler = handler;
-}
 
 /* ---- the harness ---- */
 
@@ -101,49 +76,6 @@ static void test_a_long_line_is_cut_and_still_ends(void) {
     CHECK(count(out, '\n') == 1 && out[g_out_len - 1] == '\n');
 }
 
-/* As libsrt calls it: the message ends with a newline of its own. */
-static void srt_logs(const char *message) {
-    g_handler(NULL, LOG_ERR, "core.cpp", 1, "SRT.cn", message);
-}
-
-static void test_a_libsrt_line_is_written_without_its_newline(void) {
-    srt_logs("No room to store incoming packet\n");
-    CHECK_STR(written() + 26, "srt[3] SRT.cn: No room to store incoming packet\n");
-    srt_logs("two\nlines\n"); /* only the last one goes */
-    CHECK_STR(written() + 26, "srt[3] SRT.cn: two?lines\n");
-    g_handler(NULL, LOG_ERR, NULL, 0, NULL, NULL);
-    CHECK_STR(written() + 26, "srt[3] ?: \n");
-    g_now += 1000;
-}
-
-/* The incident behind the cap: 35 lines a second for 16 minutes starved the host. */
-static void test_libsrt_lines_are_capped_for_the_whole_process(void) {
-    CHECK(g_level == LOG_ERR);
-    for (int i = 0; i < 35; ++i)
-        srt_logs(i % 2 ? "No room to store incoming packet\n" : "RCV-DROPPED\n");
-    CHECK(count(written(), '\n') == 20);
-
-    g_now += 1000;
-    log_limit_tick();
-    CHECK_STR(written() + 26, "srt: 15 more suppressed in the last 1 s (rate limit)\n");
-    srt_logs("RCV-DROPPED\n");
-    CHECK(count(written(), '\n') == 1);
-    g_now += 1000;
-}
-
-/* A flood of them would otherwise hide what else libsrt says. */
-static void test_a_rejected_handshake_does_not_use_up_the_cap(void) {
-    for (int i = 0; i < 50; ++i)
-        srt_logs("@7: rejecting\n");
-    CHECK_STR(written(), "");
-    for (int i = 0; i < 20; ++i)
-        srt_logs("RCV-DROPPED\n");
-    CHECK(count(written(), '\n') == 20);
-    g_now += 1000;
-    log_limit_tick();
-    CHECK_STR(written(), "");
-}
-
 int main(void) {
     snprintf(g_path, sizeof g_path, "/tmp/goryu-log-XXXXXX");
     int fd = mkstemp(g_path);
@@ -154,11 +86,6 @@ int main(void) {
     test_every_control_character_is_replaced();
     test_utf8_is_kept();
     test_a_long_line_is_cut_and_still_ends();
-    log_install_srt_cap();
-    if (!g_handler) return 2;
-    test_a_libsrt_line_is_written_without_its_newline();
-    test_libsrt_lines_are_capped_for_the_whole_process();
-    test_a_rejected_handshake_does_not_use_up_the_cap();
     remove(g_path);
     TEST_SUMMARY("test_log");
 }

@@ -224,7 +224,7 @@ static void test_rate_window_summary_without_a_later_event(void) {
     CHECK(rate_window_take_suppressed(&w, 5000 + 60000, 60000) == 8);
 }
 
-/* libsrt's log cap (log.c) asks the window, on every message, for the summary of a
+/* libsrt's log cap (srt_log.c) asks the window, on every message, for the summary of a
  * window that has ended and then whether this line may go out. At the 2026-09-29
  * rate (about 35 lines a second) that must write 20 lines a second, drop the rest,
  * and say how many were dropped once the next second begins. */
