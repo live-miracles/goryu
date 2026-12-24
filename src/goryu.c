@@ -64,6 +64,7 @@
  * srt_accept was made to fail. The pause is the reader port's. */
 #define LISTENER_ERROR_PAUSE_MS 100
 static log_limit_t g_listener_log = LOG_LIMIT("Listener error", 3, 60000);
+static log_limit_t g_left_log = LOG_LIMIT("Publisher left early", 3, 60000);
 
 #ifndef RELAY_VERSION
 #define RELAY_VERSION "dev"
@@ -137,16 +138,30 @@ static void listener_failed(const char *op) {
     sleep_ms(LISTENER_ERROR_PAUSE_MS);
 }
 
-/* A connection (a socket or a group) inherits the listener's mode, and a session waits in its
- * receive: without this it would spin. So one that cannot be set is not served. */
-static int make_blocking(SRTSOCKET conn) {
+/* Whether a session can take an accepted connection; if not, why is logged.
+ *
+ * libsrt still hands over a caller that left while it was queued, if something it sent is
+ * unread. A session would claim the streamid for it, and could take over a stale stream. */
+static int ready_for_session(SRTSOCKET conn, const struct sockaddr_storage *peer) {
+    /* A connection (a socket or a group) inherits the listener's mode, and a session waits in
+     * its receive: without this it would spin. So one that cannot be set is not served. */
     const int on = 1;
     char opt_error[256];
-    if (set_srt_flag(conn, SRTO_RCVSYN, "rcvsyn", &on, sizeof on, opt_error, sizeof opt_error) == 0)
+    int refused =
+        set_srt_flag(conn, SRTO_RCVSYN, "rcvsyn", &on, sizeof on, opt_error, sizeof opt_error) != 0;
+    /* Asked second: a socket that broke refuses every option, a group takes this one. */
+    if (srt_getsockstate(conn) > SRTS_CONNECTED) {
+        char ip[INET6_ADDRSTRLEN];
+        int port;
+        format_leg_addr(peer, ip, sizeof ip, &port);
+        if (log_limit_allow(&g_left_log))
+            relay_logf("Publisher left before it was accepted peer=%s:%d\n", ip, port);
         return 0;
+    }
+    if (!refused) return 1;
     set_last_errorf("accepted connection: %s", opt_error);
     if (log_limit_allow(&g_listener_log)) relay_logf("accepted connection: %s\n", opt_error);
-    return -1;
+    return 0;
 }
 
 /* Accepts connections until the process is asked to stop; each one becomes a
@@ -166,11 +181,11 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
             int plen = (int)sizeof peer;
             SRTSOCKET conn = srt_accept(srv, (struct sockaddr *)&peer, &plen);
             if (conn == SRT_INVALID_SOCK) {
-                /* The caller left while it was queued. */
+                /* The caller left while it was queued, with nothing unread. */
                 if (srt_getlasterror(NULL) != SRT_EASYNCRCV) listener_failed("srt_accept");
                 continue;
             }
-            if (make_blocking(conn) != 0) {
+            if (!ready_for_session(conn, &peer)) {
                 srt_close(conn);
                 continue;
             }

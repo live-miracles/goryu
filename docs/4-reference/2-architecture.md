@@ -9,7 +9,8 @@ serves readers.
 - **Main (accept loop).** Polls the listener with `srt_epoll_uwait`. Each
   accepted connection, whether the first leg of a new group or a later leg
   joining an existing group in the background, spawns a session thread tracked
-  in a fixed-size session table (256 entries).
+  in a fixed-size session table (256 entries). A publisher that left while it was queued gets no
+  session, so it cannot claim a streamid: `Publisher left before it was accepted peer=...`.
 - **Session threads.** One per accepted stream. Each reads the deduplicated
   payload off the group socket with `srt_recvmsg2`, writes it downstream, or to each of its
   readers, with `srt_sendmsg2`, and samples SRT statistics (below).
