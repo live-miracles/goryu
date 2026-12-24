@@ -17,6 +17,7 @@ bash scripts/run.sh          # runs ./objs/goryu with ./goryu.json
 bash scripts/format.sh       # format src/ and tests/ (clang-format 21)
 bash scripts/format.sh check # check only, as CI does
 bash scripts/check-secrets.sh # no passphrase in goryu.json, only placeholder addresses
+bash scripts/check-calls.sh  # no atoi, perror or direct stderr in src/
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
 bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
@@ -140,6 +141,7 @@ It runs:
 
 - **Format check:** `clang-format` over the C sources and tests. The version is pinned (21.1.8, installed with `pipx`) and `scripts/format.sh` refuses another major version, because 18 and 21 format macro braces differently and a mismatch fails CI for code that passes locally.
 - **Secrets check:** `scripts/check-secrets.sh`, in the same job: `goryu.json` has no passphrase and every IPv4 address is a placeholder.
+- **Banned calls:** `scripts/check-calls.sh`, in the same job: `src/` has no `atoi` family call, no `perror` and nothing written to stderr outside `log.c` and the usage text.
 - **Unit tests:** `scripts/test-unit.sh`.
 - **Build, smoke and end-to-end tests:** the Docker build, `scripts/smoke-test.sh`,
   then `scripts/test-e2e.sh` with three scenarios at a time.

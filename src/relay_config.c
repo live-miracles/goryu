@@ -13,6 +13,17 @@ static void set_err(char *err, size_t err_sz, const char *fmt, const char *arg) 
     snprintf(err, err_sz, fmt, arg);
 }
 
+int parse_number(const char *text, size_t len, int max) {
+    if (len == 0) return -1;
+    long long v = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (text[i] < '0' || text[i] > '9') return -1;
+        v = v * 10 + (text[i] - '0');
+        if (v > max) return -1;
+    }
+    return (int)v;
+}
+
 int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
               int *port, char *query, size_t query_sz) {
     const char *p = strstr(uri, "://");
@@ -40,16 +51,8 @@ int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_
     memcpy(host, p, hlen);
     host[hlen] = '\0';
 
-    char portbuf[16];
-    size_t plen = (size_t)(host_end - colon - 1);
-    if (plen == 0 || plen >= sizeof portbuf) return -1;
-    for (size_t i = 0; i < plen; ++i) {
-        if (colon[1 + i] < '0' || colon[1 + i] > '9') return -1;
-    }
-    memcpy(portbuf, colon + 1, plen);
-    portbuf[plen] = '\0';
-    *port = atoi(portbuf);
-    if (*port <= 0 || *port > 65535) return -1;
+    *port = parse_number(colon + 1, (size_t)(host_end - colon - 1), 65535);
+    if (*port < 1) return -1;
 
     if (query && query_sz > 0) {
         query[0] = '\0';
@@ -81,9 +84,8 @@ int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char 
     *port = 80;
     if (*p == ':') {
         size_t digits = strspn(p + 1, "0123456789");
-        if (digits == 0 || digits > 5) return -1;
-        *port = atoi(p + 1);
-        if (*port < 1 || *port > 65535) return -1;
+        *port = parse_number(p + 1, digits, 65535);
+        if (*port < 1) return -1;
         p += 1 + digits;
     }
     if (*p && *p != '/' && *p != '?') return -1; /* userinfo, "[::1]", "80x" */

@@ -1,7 +1,7 @@
 #include "srt_opts.h"
 
+#include <limits.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include "relay_config.h"
@@ -18,6 +18,19 @@ int set_srt_flag(SRTSOCKET sock, SRT_SOCKOPT opt, const char *name, const void *
     return -1;
 }
 
+/* Sets an option whose value is a number, if the query names it. */
+static int set_number_opt(SRTSOCKET sock, const char *query, SRT_SOCKOPT opt, const char *name,
+                          char *err, size_t err_sz) {
+    char val[512];
+    if (!get_param(query, name, val, sizeof val)) return 0;
+    int v = parse_number(val, strlen(val), INT_MAX);
+    if (v < 0) {
+        if (err && err_sz > 0) snprintf(err, err_sz, "option %s is not a number", name);
+        return -1;
+    }
+    return set_srt_flag(sock, opt, name, &v, sizeof v, err, err_sz);
+}
+
 int apply_srt_opts(SRTSOCKET sock, const char *query, char *err, size_t err_sz) {
     char val[512];
     if (err && err_sz > 0) err[0] = '\0';
@@ -27,32 +40,15 @@ int apply_srt_opts(SRTSOCKET sock, const char *query, char *err, size_t err_sz) 
         if (set_srt_flag(sock, SRTO_TRANSTYPE, "transtype", &tt, sizeof tt, err, err_sz) != 0)
             return -1;
     }
-    if (get_param(query, "groupconnect", val, sizeof val)) {
-        int v = atoi(val);
-        if (set_srt_flag(sock, SRTO_GROUPCONNECT, "groupconnect", &v, sizeof v, err, err_sz) != 0) {
-            return -1;
-        }
-    }
-    if (get_param(query, "latency", val, sizeof val)) {
-        int v = atoi(val);
-        if (set_srt_flag(sock, SRTO_LATENCY, "latency", &v, sizeof v, err, err_sz) != 0) return -1;
-    }
-    if (get_param(query, "rcvlatency", val, sizeof val)) {
-        int v = atoi(val);
-        if (set_srt_flag(sock, SRTO_RCVLATENCY, "rcvlatency", &v, sizeof v, err, err_sz) != 0) {
-            return -1;
-        }
-    }
+    if (set_number_opt(sock, query, SRTO_GROUPCONNECT, "groupconnect", err, err_sz) != 0) return -1;
+    if (set_number_opt(sock, query, SRTO_LATENCY, "latency", err, err_sz) != 0) return -1;
+    if (set_number_opt(sock, query, SRTO_RCVLATENCY, "rcvlatency", err, err_sz) != 0) return -1;
     if (get_param(query, "passphrase", val, sizeof val)) {
         if (set_srt_flag(sock, SRTO_PASSPHRASE, "passphrase", val, (int)strlen(val), err, err_sz) !=
             0) {
             return -1;
         }
     }
-    if (get_param(query, "pbkeylen", val, sizeof val)) {
-        int v = atoi(val);
-        if (set_srt_flag(sock, SRTO_PBKEYLEN, "pbkeylen", &v, sizeof v, err, err_sz) != 0)
-            return -1;
-    }
+    if (set_number_opt(sock, query, SRTO_PBKEYLEN, "pbkeylen", err, err_sz) != 0) return -1;
     return 0;
 }

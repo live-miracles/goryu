@@ -144,7 +144,7 @@ Run all three for a code change. A change to how packets reach readers also need
 
 Before committing, review the complete diff for bugs, regressions, unsafe
 assumptions and unintended changes. Run `bash scripts/format.sh` for any change to
-`src/` or `tests/`, `bash scripts/check-secrets.sh` always, and the three test layers for every code change. A documentation-only change needs
+`src/` or `tests/`, `bash scripts/check-calls.sh` for one to `src/`, `bash scripts/check-secrets.sh` always, and the three test layers for every code change. A documentation-only change needs
 no build; check by eye that relative links and anchors resolve.
 
 Committing, pushing a branch and opening a PR are fine as part of the task. A

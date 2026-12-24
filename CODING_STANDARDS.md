@@ -7,7 +7,8 @@ What a reviewer checks in a diff. How to work in the repository is in
 
 - Use `relay_logf` and the existing `key=value` style (`streamid=`, `peer=`, `reason=`,
   `duration_ms=`). It timestamps the line and writes control characters as `?`, so a
-  caller's streamid cannot forge one; nothing writes to stderr around it.
+  caller's streamid cannot forge one; nothing writes to stderr around it,
+  `perror` included (`scripts/check-calls.sh`; the usage text is the exception).
 - Anything that can repeat per packet or per failure is bounded, with a `LOG_LIMIT`
   (`src/log_limit.h`), which also counts what it left out. libsrt's own log is capped
   at 20 lines/s process-wide
@@ -19,6 +20,8 @@ What a reviewer checks in a diff. How to work in the repository is in
 ## Code
 
 - Each header includes what it uses.
+- Numbers in text are read with `parse_number`, never the `atoi` family, which reads `abc` as 0
+  (`scripts/check-calls.sh`).
 - A timeout, cap or backoff has its reason written down: the incident or measurement behind
   it, as with the libsrt log cap.
 
