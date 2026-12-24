@@ -38,6 +38,22 @@ jobs:
       - uses: actions/checkout@v7
       - run: bash scripts/test-docker.sh
 
+  links:
+    name: Bad links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - run: bash scripts/build-local.sh
+      - run: bash scripts/test-links.sh
+        env:
+          E2E_KEEP: ${{ runner.temp }}/links-logs
+      - if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: links-logs
+          path: ${{ runner.temp }}/links-logs
+          if-no-files-found: ignore
+
   smoke:
     name: Build, smoke and end-to-end tests
     runs-on: ubuntu-latest

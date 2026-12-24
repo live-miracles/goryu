@@ -13,8 +13,9 @@
 # readers on a relay in serve mode and checks what each one receives. tests/e2e/accept_faults.c
 # is preloaded into a relay to make accepting a connection fail.
 #
-#   bash scripts/test-e2e.sh [scenario ...]    (default: all but the load test, which
-#                                               scripts/test-load.sh runs)
+#   bash scripts/test-e2e.sh [scenario ...]    (default: all but the load test and the bad
+#                                               links, which scripts/test-load.sh and
+#                                               scripts/test-links.sh run)
 #
 # Needs: ffmpeg (with SRT), curl, jq, ss, and Docker for the programs in tests/e2e/.
 # GORYU_PATH, GORYU_LIB_DIR, BONDED_CALLER_PATH and E2E_BASE_PORT override the binary,
@@ -35,7 +36,11 @@ HOOK_SERVER="$REPO_DIR/objs/hook-server"
 READER_CLIENT="$REPO_DIR/objs/reader-client"
 ACCEPT_FAULTS="$REPO_DIR/objs/accept-faults"
 
-for tool in ffmpeg curl jq ss; do
+# The bad-link scenarios have no ffmpeg; they run in a container, where E2E_IN_CONTAINER is set.
+if [[ -n "${E2E_IN_CONTAINER:-}" ]]; then own_tool=tc
+elif [[ -n "${E2E_LINKS_ONLY:-}" ]]; then own_tool=docker
+else own_tool=ffmpeg; fi
+for tool in "$own_tool" curl jq ss; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ERROR: $tool is required" >&2; exit 2; }
 done
 [[ -x "$BIN" ]] || { echo "ERROR: $BIN not found; run scripts/build-local.sh" >&2; exit 2; }
@@ -47,6 +52,7 @@ PASS=0
 FAIL=0
 FAILED=()
 declare -A RUNNING=() # pid -> scenario, with E2E_JOBS
+CONTAINER="" # the running bad-link scenario's
 
 kill_pids() {
     { for p in ${PIDS[@]+"${PIDS[@]}"}; do kill -KILL "$p"; done; wait; } 2>/dev/null
@@ -55,6 +61,7 @@ kill_pids() {
 cleanup() {
     # A scenario running in parallel is this script again: SIGTERM lets it clean up after itself.
     if ((${#RUNNING[@]})); then kill -TERM "${!RUNNING[@]}" 2>/dev/null; wait "${!RUNNING[@]}" 2>/dev/null; fi
+    [[ -z "$CONTAINER" ]] || docker kill "$CONTAINER" >/dev/null 2>&1
     kill_pids
     rm -rf "$ROOT"
 }
@@ -1374,8 +1381,8 @@ scenario_hook_reconnect_shutdown() {
 # publisher sends a numbered stream and tests/e2e/reader_client.c says what each reader got.
 
 write_serve_config() { # write_serve_config <file> [<more keys, starting with a comma>]
-    printf '{"input_host":"0.0.0.0","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d%s}\n' \
-        "$IN" "$STATUS" "$OUT" "${2:-}" >"$1"
+    printf '{"input_host":"%s","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d%s}\n' \
+        "${INPUT_HOST:-0.0.0.0}" "$IN" "$STATUS" "$OUT" "${2:-}" >"$1"
 }
 
 # start_readers <name> <streamid> [reader_client options...]: sets READER_PID; the report is
@@ -1984,6 +1991,240 @@ serve_load() { # serve_load <plain|bonded>
 scenario_serve_load() { ports 65; serve_load plain; }
 scenario_bonded_serve_load() { ports 66; serve_load bonded; }
 
+# --- bad links --------------------------------------------------------------
+
+# Bonded input over links that lose, delay and reorder packets, or go dead. Each of these
+# scenarios runs alone in a container that has only a loopback interface of its own, where
+# `tc netem` impairs a link in both directions (the publisher's data; the relay's ACKs and
+# NAKs) without touching this machine's network. A link is a range of source addresses of the
+# publisher. The readers and the downstream use 127.0.0.1, which nothing impairs. Every
+# scenario checks netem's own counters, or a control that has to fail, for proof that the
+# impairment happened. The numbered stream has about 330 messages a second.
+RELAY_IP=10.0.0.10
+LINK1=10.0.1.20
+LINK2=10.0.2.20
+
+# Netem band 1:<2n> carries link n to the relay and 1:<2n+1> back; 1:1 is everything else.
+links_up() {
+    local ip n
+    for ip in "$RELAY_IP" "$LINK1" 10.0.2.{20..23}; do ip addr add "$ip/32" dev lo || return 1; done
+    tc qdisc add dev lo root handle 1: prio bands 5 priomap 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 || return 1
+    for n in 1 2; do
+        tc qdisc add dev lo parent "1:$((2 * n))" netem limit 10000 || return 1
+        tc qdisc add dev lo parent "1:$((2 * n + 1))" netem limit 10000 || return 1
+        tc filter add dev lo parent 1: protocol ip u32 match ip src "10.0.$n.0/24" flowid "1:$((2 * n))" || return 1
+        tc filter add dev lo parent 1: protocol ip u32 match ip dst "10.0.$n.0/24" flowid "1:$((2 * n + 1))" || return 1
+    done
+}
+link() { # link <1|2> <netem options...>: the link's impairment from now on, in both directions
+    local n="$1" band; shift
+    for band in $((2 * n)) $((2 * n + 1)); do
+        tc qdisc change dev lo parent "1:$band" netem limit 10000 "$@" || return 1
+    done
+}
+# link_packets <1|2>: how many netem has let through, both ways
+link_packets() {
+    tc -s -j qdisc show dev lo | jq --argjson n "$1" \
+        '[.[] | select(.parent == "1:\(2 * $n)" or .parent == "1:\(2 * $n + 1)") | .packets] | add'
+}
+# lost_percent <1|2> <up|down>: what netem dropped of all it was given
+lost_percent() {
+    local band=$((2 * $1)); [[ "$2" == up ]] || band=$((band + 1))
+    tc -s -j qdisc show dev lo | jq -e --arg p "1:$band" \
+        '.[] | select(.parent == $p) | .drops * 100 / (.packets + .drops)'
+}
+lost_between() { # lost_between <min %> <max %> <1|2>: in each direction
+    local dir percent
+    for dir in up down; do
+        percent="$(lost_percent "$3" "$dir")" || return 1
+        echo "link $3 $dir: netem dropped $percent %" | tee -a "$WORK/links.log" >&2
+        jq -en "$percent >= $1 and $percent <= $2" || return 1
+    done
+}
+
+# links_relay: the links, both with a round trip of 40 ms, and a relay in serve mode that
+# listens on them.
+links_relay() {
+    check "the container's links can be impaired" links_up
+    ((FAIL == 0)) || return 1
+    check "both links delay" both_links delay 20ms
+    INPUT_HOST="$RELAY_IP" write_serve_config "$WORK/c.json"
+    check "the relay starts" start_goryu "$WORK/c.json" "$WORK/g.log"
+}
+both_links() { link 1 "$@" && link 2 "$@"; }
+# start_linked <streamid> <messages> [bonded_caller options...]: a bond with a leg on each link
+start_linked() {
+    local sid="$1" messages="$2"; shift 2
+    start_numbered bonded "$sid" "$messages" --host "$RELAY_IP" --locals "$LINK1,$LINK2" "$@"
+}
+leg_sum() { stream_jq "$1" "[.input.legs[] | select(.ip | startswith(\"$2\")) | $3] | add"; } # leg_sum <streamid> <ip> <jq>
+leg_ge() { (("$(leg_sum "$1" "$2" "$3")" >= $4)); } # leg_ge <streamid> <ip> <jq> <number>
+published() { exited_within "$PUB_PID" "$1" && log_has "sent [0-9]* message(s)" "$WORK/bonded.log"; }
+one_session() { # one_session <streamid>: the relay accepted it once
+    log_count_is 1 "Accepted .*streamid=$1\$" "$WORK/g.log"
+}
+
+# One bad leg. The control is a plain publisher on the bad link.
+scenario_bonded_link_loss_one() {
+    ports 78
+    links_relay || return
+    start_readers bond demo/bond
+    start_readers plain demo/plain
+    start_numbered plain demo/plain 5000 --host "$RELAY_IP" --locals "$LINK2"
+    start_linked demo/bond 5000
+    check "the bond has both legs" wait_for 5 leg_count_is demo/bond 2
+    check "link 2 loses 60 %" link 2 delay 20ms loss 60%
+    sleep 8
+    check "the lossy leg stays up and reports its loss" leg_ge demo/bond "$LINK2" .recvLossTotal 500
+    check "the good leg reports none" field_is demo/bond ".input.legs[] | select(.ip == \"$LINK1\") | .recvLossTotal" 0
+    check "the publisher sends all 5000 messages" published 20
+    sleep 1 # the latencies, and the report's interval
+    check "link 2 lost over a third of its packets" lost_between 35 65 2
+    check "link 1 lost none" lost_between 0 0 1
+    check "the bond's reader got every message once and in order" readers_are bond "$WHOLE and .messages == 5000"
+    check "a plain publisher on link 2 loses messages" readers_are plain ".missing > 50"
+}
+
+# Both legs lose 15 %, each on its own: about 110 of the 5000 messages are lost on both, so
+# the bond is whole only if retransmission brings them back within the latency.
+scenario_bonded_link_loss_both() {
+    ports 79
+    links_relay || return
+    start_readers bond demo/bond
+    start_linked demo/bond 5000 --latency 500
+    check "the bond has both legs" wait_for 5 leg_count_is demo/bond 2
+    check "both links lose 15 %" both_links delay 20ms loss 15%
+    sleep 8
+    check "leg 1 reports loss" leg_ge demo/bond "$LINK1" .recvLossTotal 100
+    check "leg 2 reports loss" leg_ge demo/bond "$LINK2" .recvLossTotal 100
+    check "leg 1 got retransmissions" leg_ge demo/bond "$LINK1" .retransTotal 100
+    check "leg 2 got retransmissions" leg_ge demo/bond "$LINK2" .retransTotal 100
+    check "the publisher sends all 5000 messages" published 20
+    sleep 1
+    check "link 1 lost packets both ways" lost_between 8 20 1
+    check "link 2 lost packets both ways" lost_between 8 20 2
+    check "the reader got every message once and in order" readers_are bond "$WHOLE and .messages == 5000"
+}
+
+# Link 2 goes dead without a word, so libsrt has to notice, and comes back. The relay is in
+# forward mode; its downstream is a second relay in serve mode, whose reader checks the stream.
+scenario_bonded_link_dead() {
+    ports 80
+    check "the container's links can be impaired" links_up
+    ((FAIL == 0)) || return
+    check "both links delay" both_links delay 20ms
+    local relay_status="$STATUS" relay_in="$IN" relay_out="$OUT"
+    IN="$relay_out" OUT=$((HOOK + 1)) STATUS=$((HOOK + 2)) # the downstream's
+    INPUT_HOST=127.0.0.1 write_serve_config "$WORK/down.json"
+    check "the downstream starts" start_goryu "$WORK/down.json" "$WORK/sink.log"
+    start_readers bond demo/dead
+    IN="$relay_in" OUT="$relay_out" STATUS="$relay_status"
+    write_config "$WORK/c.json" ""
+    sed -i "s/\"input_host\":\"127.0.0.1\"/\"input_host\":\"$RELAY_IP\"/" "$WORK/c.json"
+    check "the relay starts" start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_linked demo/dead 10000 --reconnect 1
+    check "the bond has both legs and an output" wait_for 5 both_legs_and_output demo/dead
+    sleep 1
+    local logged; logged="$(wc -l <"$WORK/g.log")"
+
+    check "link 2 goes dead" link 2 loss 100%
+    sleep 2 # what was under way has arrived
+    local through; through="$(link_packets 2)"
+    check "nobody closed the leg: it is still listed" leg_count_is demo/dead 2
+    check "libsrt gives it up and it leaves the status" wait_for 10 leg_count_is demo/dead 1
+    check "the leg on link 1 is the one that stays" field_is demo/dead '.input.legs[0].ip' "$LINK1"
+    check "the log says which leg left" wait_for 2 log_has \
+        "Bonded leg left streamid=demo/dead leg=10\\.0\\.2\\.20:[0-9]* legs=1" "$WORK/g.log"
+    check "bytes are forwarded with the link down" forwarding demo/dead
+    # The second try means that the first has failed.
+    check "the publisher tries the dead link again, and again" wait_for 8 log_count_at_least 2 "leg 1 is broken" "$WORK/bonded.log"
+    check "netem let nothing through on it since" test "$(link_packets 2)" = "$through"
+
+    check "link 2 comes back" link 2 delay 20ms
+    check "the leg rejoins" wait_for 8 leg_count_is demo/dead 2
+    check "and carries the stream" wait_for 3 leg_ge demo/dead "$LINK2" .recvPacketsTotal 200
+    check "it was logged once as it left and once as it joined, the failed tries not at all" \
+        leg_events_since "$logged" "left legs=1 joined legs=2 "
+    check "the output is connected and never failed" field_is demo/dead '[.outputConnected, .retryFailures] | tostring' "[true,0]"
+    check "the publisher sends all 10000 messages" published 30
+    sleep 1
+    check "the downstream had one connection" log_count_is 1 "Accepted .*streamid=demo/dead\$" "$WORK/sink.log"
+    check "the relay had one session" one_session demo/dead
+    check "the reader got every message once and in order" readers_are bond "$WHOLE and .messages == 10000"
+}
+log_count_at_least() { (("$(grep -c -- "$2" "$3")" >= $1)); } # log_count_at_least <n> <pattern> <log>
+leg_events_since() { # leg_events_since <relay log line> <expected>
+    local events
+    events="$(tail -n "+$(($1 + 1))" "$WORK/g.log" | sed -nE 's/.*Bonded leg (joined|left) .* (legs=[0-9]+)$/\1 \2/p' | tr '\n' ' ')"
+    echo "events: $events" >&2
+    [[ "$events" == "$2" ]]
+}
+both_legs_and_output() { leg_count_is "$1" 2 && connected "$1"; }
+
+# Four legs share the link that fails, so one failure makes 13 log lines: 5 joined, 4 left and
+# 4 joined again. 12 are allowed in 30 s.
+scenario_bonded_link_dead_shared() {
+    ports 81
+    links_relay || return
+    start_readers bond demo/shared
+    start_numbered bonded demo/shared 11000 --host "$RELAY_IP" --reconnect 1 \
+        --locals "$LINK1,10.0.2.20,10.0.2.21,10.0.2.22,10.0.2.23"
+    check "the bond has five legs" wait_for 5 leg_count_is demo/shared 5
+    check "link 2 goes dead" link 2 loss 100%
+    check "its four legs leave" wait_for 12 leg_count_is demo/shared 1
+    check "link 2 comes back" link 2 delay 20ms
+    check "they rejoin" wait_for 10 leg_count_is demo/shared 5
+    check "the lines over the limit are summarised" wait_for 25 log_has \
+        "Bonded leg events suppressed streamid=demo/shared count=[1-9]" "$WORK/g.log"
+    check "12 were written" log_count_is 12 "Bonded leg \\(joined\\|left\\) streamid=demo/shared" "$WORK/g.log"
+    check "the publisher sends all 11000 messages" published 20
+    sleep 1
+    check "the relay had one session" one_session demo/shared
+    check "the reader stayed and got every message once and in order" readers_are bond \
+        "$WHOLE and .messages == 11000 and .state == \"open\""
+}
+
+# Every packet is late by 20 to 100 ms, so most overtake another, and the latency is 240 ms.
+scenario_bonded_link_jitter() {
+    ports 82
+    links_relay || return
+    start_readers bond demo/bond
+    start_linked demo/bond 4000
+    check "the bond has both legs" wait_for 5 leg_count_is demo/bond 2
+    check "both links jitter" both_links delay 60ms 40ms
+    sleep 6
+    check "leg 1 reports reordering" leg_ge demo/bond "$LINK1" .reorderDistance 5
+    check "leg 2 reports reordering" leg_ge demo/bond "$LINK2" .reorderDistance 5
+    check "the publisher sends all 4000 messages" published 20
+    sleep 1
+    check "the reader got every message once and in order" readers_are bond "$WHOLE and .messages == 4000"
+}
+
+# Every packet is late by 50 to 750 ms and the latency is 240 ms, until the links improve.
+scenario_bonded_link_late() {
+    ports 83
+    links_relay || return
+    start_readers bond demo/bond
+    start_linked demo/bond 6000
+    check "the bond has both legs" wait_for 5 leg_count_is demo/bond 2
+    sleep 1
+    check "nothing is missing before" readers_are bond "$WHOLE and .messages > 100"
+    check "both links delay beyond the latency" both_links delay 400ms 350ms
+    sleep 5
+    check "both links improve" both_links delay 20ms
+    sleep 3 # the late packets, the latencies, and the status' sampling
+    local missing; missing="$(jq '.[0].missing' "$WORK/bond.json")"
+    stream_jq demo/bond .input >"$WORK/input.json"
+    check "the publisher sends all 6000 messages" published 20
+    sleep 1
+    check "messages were lost while the links were bad" test "$missing" -gt 100
+    check "the group's recvDropTotal is what the reader misses, $missing" test "$(jq .recvDropTotal "$WORK/input.json")" = "$missing"
+    check "each leg reports belated packets" jq -e '.legs | length == 2 and all(.belatedTotal > 100)' "$WORK/input.json"
+    check "none after they improved, up to the last one" readers_are bond \
+        ".missing == $missing and .last == 5999 and .disordered == 0 and .bad == 0"
+    check "the relay had one session" one_session demo/bond
+}
+
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
@@ -1994,11 +2235,14 @@ ALL=(cli bad_config unknown_key uri_mode output_passphrase forward downstream_do
     status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_departed serve_accept_fails serve_accept_poll_fails
     serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
     bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
+# Run by scripts/test-load.sh and scripts/test-links.sh.
+APART=(serve_load bonded_serve_load
+    bonded_link_loss_one bonded_link_loss_both bonded_link_dead bonded_link_dead_shared bonded_link_jitter bonded_link_late)
 SELECTED=("${@:-${ALL[@]}}")
 # A scenario left out of ALL never runs, and two on one port number fail only in parallel.
 for name in $(compgen -A function scenario_); do
-    [[ " ${ALL[*]} serve_load bonded_serve_load " == *" ${name#scenario_} "* ]] ||
-        { echo "ERROR: ${name#scenario_} is not in ALL" >&2; exit 2; }
+    [[ " ${ALL[*]} ${APART[*]} " == *" ${name#scenario_} "* ]] ||
+        { echo "ERROR: ${name#scenario_} is not in ALL or APART" >&2; exit 2; }
 done
 [[ -z "$(grep -oE 'ports [0-9]+' "$REPO_DIR/scripts/test-e2e.sh" | sort | uniq -d)" ]] ||
     { echo "ERROR: two scenarios have the same port number" >&2; exit 2; }
@@ -2045,14 +2289,10 @@ build_tools() {
         build_test_tool hook-server && build_test_tool accept-faults -shared -fPIC -ldl
 }
 
-# --- in parallel ------------------------------------------------------------
-
-# Waits for one running scenario, prints its output whole and adds up its counts.
-reap_one() {
-    local pid="" rc=0 name out counts
-    wait -n -p pid "${!RUNNING[@]}" || rc=$?
-    name="${RUNNING[$pid]}"; out="$WORK/$name.out"
-    unset "RUNNING[$pid]"
+# add_result <scenario> <exit code> <output>: for a scenario that another run of this script ran.
+# Prints its output whole and adds up its counts.
+add_result() {
+    local name="$1" rc="$2" out="$3" counts
     sed '/^passed: [0-9]*, failed: [0-9]*$/,$d' "$out" | sed '${/^$/d}'
     counts="$(sed -n 's/^passed: \([0-9]*\), failed: \([0-9]*\)$/\1 \2/p' "$out")"
     if [[ -z "$counts" ]] || { ((rc != 0)) && [[ "$counts" == *" 0" ]]; }; then
@@ -2064,12 +2304,56 @@ reap_one() {
     while IFS= read -r line; do FAILED+=("$line"); done < <(sed -n '/^passed: /,$s/^  - //p' "$out")
 }
 
+# --- in a container ---------------------------------------------------------
+
+needs_container() { [[ "$1" == bonded_link_* && -z "${E2E_IN_CONTAINER:-}" ]]; }
+build_links_image() { # sets LINKS_IMAGE; the tag says what it was built from
+    LINKS_IMAGE="goryu-links:$(bash "$REPO_DIR/scripts/source-sha.sh" scripts/links.Dockerfile | cut -c1-12)"
+    docker image inspect "$LINKS_IMAGE" >/dev/null 2>&1 ||
+        docker build -q -t "$LINKS_IMAGE" - <"$REPO_DIR/scripts/links.Dockerfile" >/dev/null
+}
+# NET_ADMIN reaches no further than the container's own network, which has no way out. The
+# programs run as this user, so the kept logs are this user's too.
+run_in_container() { # run_in_container <scenario>
+    local rc=0 path mounts=() caps=+net_admin
+    for path in "$REPO_DIR" "$(realpath "$BIN")" "$(realpath "$LIB_DIR")" "$(realpath "$BONDED")"; do
+        mounts+=(-v "$path:$path:ro")
+    done
+    if [[ -n "${E2E_KEEP:-}" ]]; then
+        mkdir -p "$E2E_KEEP"
+        mounts+=(-v "$(realpath "$E2E_KEEP"):/keep" -e E2E_KEEP=/keep)
+    fi
+    CONTAINER="goryu-links-$$-$1"
+    docker run --rm --init --name "$CONTAINER" --network none --cap-add NET_ADMIN "${mounts[@]}" \
+        -e E2E_IN_CONTAINER=1 -e E2E_CHILD=1 -e "GORYU_PATH=$(realpath "$BIN")" \
+        -e "GORYU_LIB_DIR=$(realpath "$LIB_DIR")" -e "BONDED_CALLER_PATH=$(realpath "$BONDED")" "$LINKS_IMAGE" \
+        setpriv --reuid "$(id -u)" --regid "$(id -g)" --clear-groups --inh-caps "$caps" --ambient-caps "$caps" \
+        bash "$REPO_DIR/scripts/test-e2e.sh" "$1" >"$WORK/$1.out" 2>&1 &
+    wait "$!" || rc=$? # in the background, so that a signal is handled at once
+    CONTAINER=""
+    add_result "$1" "$rc" "$WORK/$1.out"
+}
+
+# --- in parallel ------------------------------------------------------------
+
+# Waits for one running scenario and adds its result.
+reap_one() {
+    local pid="" rc=0 name
+    wait -n -p pid "${!RUNNING[@]}" || rc=$?
+    name="${RUNNING[$pid]}"
+    unset "RUNNING[$pid]"
+    add_result "$name" "$rc" "$WORK/$name.out"
+}
+
 # Each scenario has its own ports (`ports N`), so they can share a machine as long as none
 # runs twice. The test tools are built first, or the scenarios would race to write them.
 if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
     [[ -z "$(printf '%s\n' "${SELECTED[@]}" | sort | uniq -d)" ]] ||
         { echo "ERROR: a scenario is named twice; its ports would clash with E2E_JOBS" >&2; exit 2; }
     build_tools || true # a failure is reported by each scenario
+    for name in "${SELECTED[@]}"; do
+        if needs_container "$name"; then build_links_image; break; fi
+    done
     for name in "${SELECTED[@]}"; do
         ((${#RUNNING[@]} >= JOBS)) && reap_one
         E2E_CHILD=1 E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
@@ -2085,11 +2369,19 @@ fi
 for name in "${SELECTED[@]}"; do
     CURRENT="$name"
     if skipped "$name"; then echo "== $name (skipped)"; continue; fi
-    echo "== $name"
+    needs_container "$name" || echo "== $name" # the run in the container says it
     WORK="$ROOT/$name"
     rm -rf "$WORK"; mkdir "$WORK" # empty also when a scenario is named twice
     if ! build_tools; then
         FAIL=$((FAIL + 1)); FAILED+=("$name: its test programs could not be built"); echo "  FAIL  the test programs are available"
+        continue
+    fi
+    if needs_container "$name"; then
+        if build_links_image; then
+            run_in_container "$name"
+        else
+            FAIL=$((FAIL + 1)); FAILED+=("$name: its image could not be built"); echo "  FAIL  the image of $name could be built"
+        fi
         continue
     fi
     for log in g sink pub bonded hook reader; do : >"$WORK/$log.log"; done

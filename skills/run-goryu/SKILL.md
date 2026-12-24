@@ -134,16 +134,16 @@ addresses, `latencyMs: 240` (derived from the legs) and group-level
 `forwardedBytes` keeps growing. Other options: `--add-local IP --add-after SEC` (a leg
 joining later), `--type backup --weights 10,5` (a main/backup group: the highest
 weight is the main leg and the other shows `idle`; send a few Mbps, or libsrt keeps both
-active), `--flap-leg I --flap-interval S --flap-toggles N` (a link going up and down), `--passphrase`, `--latency`. The relay log shows each change as
+active), `--flap-leg I --flap-interval S --flap-toggles N` (a link going up and down), `--reconnect SEC` (connect a broken leg again), `--passphrase`, `--latency`. The relay log shows each change as
 `Bonded leg joined|left streamid=... leg=<ip>:<port> legs=N`. To hold a group open without sending
 media, feed the caller a FIFO that has had one clip written and is kept open (see
 `start_silent_bonded` in the e2e script).
 
 ## What this does not cover
 
-- Real network conditions on bonded links: loss, jitter, latency and a physical link
-  failing. The simulated legs are loopback, so per-leg loss and retransmission are
-  zero. A change to that handling needs real links.
+- Bad links: the legs here are loopback, so per-leg loss and retransmission are zero.
+  `bash scripts/test-links.sh` runs a bonded publisher over links with loss, jitter and an outage.
+  Bursts of loss, a link short of bandwidth and real interfaces need real links.
 - Load: `bash scripts/test-load.sh` runs 100 readers on one stream in serve mode, with each
   kind of input; its header says how long it takes. Long soak and a real downstream with a publish hook of its own.
 - The system `ffmpeg` here is 8.x. Bunryu notes that ffmpeg 8 stalls pulling from SRS
