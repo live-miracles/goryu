@@ -79,7 +79,7 @@ static void run_stream(int slot, SRTSOCKET input, unsigned *seed) {
         tracker_read_sockets(slot, s.input, s.output, read_counters, &s);
         usleep(200);
     }
-    if (tracker_take_output(slot, s.output) != SRT_INVALID_SOCK) srt_close(s.output);
+    tracker_close_output(slot, s.output);
 }
 
 static void *sessions(void *arg) {

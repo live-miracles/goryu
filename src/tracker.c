@@ -68,38 +68,24 @@ void tracker_set_output_socket(int slot, SRTSOCKET sock) {
     pthread_mutex_unlock(&g_tracker_mu);
 }
 
-SRTSOCKET tracker_take_input(int slot, SRTSOCKET expected) {
-    SRTSOCKET sock = SRT_INVALID_SOCK;
-
-    if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) return SRT_INVALID_SOCK;
+/* Stops tracking the slot's input or output socket if it is still `expected`, then closes
+ * it. The close comes after both locks are released: it can be slow (ADR 0011). */
+static void close_if_tracked(int slot, SRTSOCKET expected, int output) {
+    if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS || expected == SRT_INVALID_SOCK) return;
 
     pthread_mutex_lock(&g_sample_mu[slot]);
     pthread_mutex_lock(&g_tracker_mu);
-    if (g_active[slot].in_use && g_active[slot].input_sock == expected) {
-        sock = g_active[slot].input_sock;
-        g_active[slot].input_sock = SRT_INVALID_SOCK;
-    }
+    SRTSOCKET *tracked = output ? &g_active[slot].output_sock : &g_active[slot].input_sock;
+    int taken = g_active[slot].in_use && *tracked == expected;
+    if (taken) *tracked = SRT_INVALID_SOCK;
     pthread_mutex_unlock(&g_tracker_mu);
     pthread_mutex_unlock(&g_sample_mu[slot]);
 
-    return sock;
+    if (taken) srt_close(expected);
 }
 
-SRTSOCKET tracker_take_output(int slot, SRTSOCKET expected) {
-    SRTSOCKET sock = SRT_INVALID_SOCK;
-
-    if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) return SRT_INVALID_SOCK;
-
-    pthread_mutex_lock(&g_sample_mu[slot]);
-    pthread_mutex_lock(&g_tracker_mu);
-    if (g_active[slot].in_use && g_active[slot].output_sock == expected) {
-        sock = g_active[slot].output_sock;
-        g_active[slot].output_sock = SRT_INVALID_SOCK;
-    }
-    pthread_mutex_unlock(&g_tracker_mu);
-    pthread_mutex_unlock(&g_sample_mu[slot]);
-
-    return sock;
+void tracker_close_output(int slot, SRTSOCKET sock) {
+    close_if_tracked(slot, sock, 1);
 }
 
 int tracker_is_current(int slot, SRTSOCKET input_sock, SRTSOCKET output_sock) {
@@ -259,7 +245,7 @@ static void end_stream(int slot) {
 
 void tracker_release(int slot, SRTSOCKET input) {
     end_stream(slot);
-    if (tracker_take_input(slot, input) != SRT_INVALID_SOCK) srt_close(input);
+    close_if_tracked(slot, input, 0);
     unregister_slot(slot);
 }
 

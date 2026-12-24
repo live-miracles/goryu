@@ -34,15 +34,9 @@ SRTSOCKET output_socket(const output_t *o) {
     return o->sock;
 }
 
-/* Through the tracker, so exactly one thread closes the socket (ADR 0011): a takeover or
- * shutdown may have taken it already. */
-static void close_socket(int slot, SRTSOCKET sock) {
-    if (tracker_take_output(slot, sock) != SRT_INVALID_SOCK) srt_close(sock);
-}
-
 /* Drops the connection but leaves the output free to reconnect. */
 static void drop_connection(output_t *o) {
-    if (o->sock != SRT_INVALID_SOCK) close_socket(o->slot, o->sock);
+    tracker_close_output(o->slot, o->sock);
     o->sock = SRT_INVALID_SOCK;
 }
 
@@ -62,7 +56,7 @@ static SRTSOCKET connect_once(const output_t *o, char *err, size_t err_sz) {
     tracker_set_output_socket(o->slot, sock);
 
     if (o->transport->connect(sock, o->target, o->streamid, err, err_sz) != 0) {
-        close_socket(o->slot, sock);
+        tracker_close_output(o->slot, sock);
         return SRT_INVALID_SOCK;
     }
     if (!tracker_is_current(o->slot, SRT_INVALID_SOCK, sock)) return SRT_INVALID_SOCK;

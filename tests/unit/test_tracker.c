@@ -326,11 +326,11 @@ static void test_a_read_says_which_sockets_are_still_tracked(void) {
     r = read_sockets(-1, 10, 20);
     CHECK(r.calls == 1 && r.input_tracked == 0 && r.output_tracked == 0);
 
-    /* once a taker has the socket it is no longer reported, so it is never read */
-    CHECK(tracker_take_output(a, 20) == 20);
+    /* a closed socket is no longer reported, so it is never read */
+    tracker_close_output(a, 20);
     r = read_sockets(a, 10, 20);
     CHECK(r.input_tracked == 1 && r.output_tracked == 0);
-    CHECK(tracker_take_input(a, 10) == 10);
+    tracker_close_all();
     r = read_sockets(a, 10, 20);
     CHECK(r.input_tracked == 0 && r.output_tracked == 0);
     tracker_release(a, 10);
@@ -338,52 +338,49 @@ static void test_a_read_says_which_sockets_are_still_tracked(void) {
     CHECK(r.input_tracked == 0 && r.output_tracked == 0);
 }
 
-typedef struct taker {
+typedef struct closer {
     int slot;
     atomic_int done;
-    SRTSOCKET got;
-} taker_t;
+} closer_t;
 
-static void *take_input_thread(void *arg) {
-    taker_t *t = arg;
-    t->got = tracker_take_input(t->slot, 10);
-    t->done = 1;
+static void *close_output_thread(void *arg) {
+    closer_t *c = arg;
+    tracker_close_output(c->slot, 20);
+    c->done = 1;
     return NULL;
 }
 
 typedef struct hold {
-    taker_t taker;
+    closer_t closer;
+    pthread_t tid;
     int done_while_held;
 } hold_t;
 
-static void hold_while_a_taker_waits(int input_tracked, int output_tracked, void *ctx) {
+static void hold_while_a_closer_waits(int input_tracked, int output_tracked, void *ctx) {
     (void)input_tracked;
     (void)output_tracked;
     hold_t *h = ctx;
-    pthread_t tid;
-    pthread_create(&tid, NULL, take_input_thread, &h->taker);
-    usleep(100 * 1000); /* ample time for the taker to run, if it could */
-    h->done_while_held = h->taker.done;
-    pthread_detach(tid);
+    pthread_create(&h->tid, NULL, close_output_thread, &h->closer);
+    usleep(100 * 1000); /* ample time for the closer to run, if it could */
+    h->done_while_held = h->closer.done;
 }
 
-/* What the sampler relies on: while it reads, no other thread can take (and so close) a
- * socket. The taker only gets it after the read returns. */
-static void test_no_socket_can_be_taken_during_a_read(void) {
+/* What the sampler relies on: while it reads, no other thread can close a socket. The close
+ * only happens after the read returns. */
+static void test_no_socket_can_be_closed_during_a_read(void) {
     reset();
     int a = start_session(10);
+    tracker_set_output_socket(a, 20);
     hold_t h;
     memset(&h, 0, sizeof h);
-    atomic_init(&h.taker.done, 0);
-    h.taker.slot = a;
-    tracker_read_sockets(a, 10, SRT_INVALID_SOCK, hold_while_a_taker_waits, &h);
+    atomic_init(&h.closer.done, 0);
+    h.closer.slot = a;
+    tracker_read_sockets(a, 10, 20, hold_while_a_closer_waits, &h);
     CHECK(h.done_while_held == 0);
-    for (int i = 0; i < 200 && !h.taker.done; ++i)
-        usleep(10 * 1000);
-    CHECK(h.taker.done == 1);
-    CHECK(h.taker.got == 10);
+    pthread_join(h.tid, NULL);
+    CHECK(closed_times(20) == 1);
     tracker_release(a, 10);
-    CHECK(closed_times(10) == 0); /* the taker has the input; it would close it */
+    CHECK(closed_times(20) == 1);
 }
 
 typedef struct blocked_sample {
@@ -622,22 +619,20 @@ static void test_takeover_rechecks_age_after_waiting_for_sample(void) {
 
 /* ---- sockets are closed exactly once ---- */
 
-static void test_each_socket_is_closed_by_exactly_one_taker(void) {
+static void test_each_socket_is_closed_exactly_once(void) {
     reset();
     int a = start_session(10);
     tracker_set_output_socket(a, 20);
     CHECK(tracker_is_current(a, 10, 20));
-    CHECK(tracker_take_output(a, 21) == SRT_INVALID_SOCK); /* not the tracked socket */
-    CHECK(tracker_take_output(a, 20) == 20);
-    CHECK(tracker_take_output(a, 20) == SRT_INVALID_SOCK); /* already taken */
+    tracker_close_output(a, 21); /* not the tracked socket */
+    tracker_close_output(a, SRT_INVALID_SOCK);
+    CHECK(g_closed_count == 0 && tracker_is_current(a, 10, 20));
+    tracker_close_output(a, 20);
+    tracker_close_output(a, 20); /* already closed */
+    CHECK(closed_times(20) == 1);
     CHECK(!tracker_is_current(a, SRT_INVALID_SOCK, 20));
-    CHECK(tracker_take_input(a, 10) == 10);
-    tracker_release(a, 10); /* the input was taken, so the release does not close it */
-    CHECK(closed_times(10) == 0);
-
-    int b = start_session(11);
-    tracker_release(b, 11);
-    CHECK(closed_times(11) == 1); /* an untaken input is closed by its release */
+    tracker_release(a, 10);
+    CHECK(closed_times(10) == 1 && closed_times(20) == 1);
 }
 
 static void test_shutdown_closes_every_socket_once(void) {
@@ -647,7 +642,7 @@ static void test_shutdown_closes_every_socket_once(void) {
     tracker_set_output_socket(b, 21);
     tracker_close_all();
     CHECK(closed_times(10) == 1 && closed_times(11) == 1 && closed_times(21) == 1);
-    tracker_release(a, 10); /* each session's own release finds its sockets taken */
+    tracker_release(a, 10); /* each session's own release finds its sockets closed */
     tracker_release(b, 11);
     CHECK(closed_times(10) == 1 && closed_times(11) == 1 && closed_times(21) == 1);
     tracker_wait_all(); /* every session released, so this returns */
@@ -666,12 +661,12 @@ int main(void) {
     test_release_frees_the_stream_and_the_slot_together();
     test_a_session_that_never_claimed_releases_cleanly();
     test_a_read_says_which_sockets_are_still_tracked();
-    test_no_socket_can_be_taken_during_a_read();
+    test_no_socket_can_be_closed_during_a_read();
     test_a_blocked_sample_does_not_block_registration();
     test_shutdown_waits_for_a_sample_before_closing();
     test_takeover_waits_for_the_holders_sample();
     test_takeover_rechecks_age_after_waiting_for_sample();
-    test_each_socket_is_closed_by_exactly_one_taker();
+    test_each_socket_is_closed_exactly_once();
     test_shutdown_closes_every_socket_once();
     free(g_snap);
     TEST_SUMMARY("test_tracker");
