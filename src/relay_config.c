@@ -7,63 +7,13 @@
 #include <string.h>
 #include <sys/stat.h>
 
+#include "parse_number.h"
+#include "srt_settings.h"
+
 /* fmt must contain exactly one %s. */
 static void set_err(char *err, size_t err_sz, const char *fmt, const char *arg) {
     if (!err || err_sz == 0) return;
     snprintf(err, err_sz, fmt, arg);
-}
-
-int parse_number(const char *text, size_t len, int max) {
-    if (len == 0) return -1;
-    long long v = 0;
-    for (size_t i = 0; i < len; ++i) {
-        if (text[i] < '0' || text[i] > '9') return -1;
-        v = v * 10 + (text[i] - '0');
-        if (v > max) return -1;
-    }
-    return (int)v;
-}
-
-int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
-              int *port, char *query, size_t query_sz) {
-    const char *p = strstr(uri, "://");
-    if (!p) return -1;
-
-    size_t slen = (size_t)(p - uri);
-    if (slen >= scheme_sz) return -1;
-    memcpy(scheme, uri, slen);
-    scheme[slen] = '\0';
-    p += 3;
-
-    const char *qmark = strchr(p, '?');
-    const char *host_end = qmark ? qmark : p + strlen(p);
-    const char *colon = NULL;
-    for (const char *c = host_end; c > p; --c) {
-        if (*(c - 1) == ':') {
-            colon = c - 1;
-            break;
-        }
-    }
-    if (!colon) return -1;
-
-    size_t hlen = (size_t)(colon - p);
-    if (hlen >= host_sz) return -1;
-    memcpy(host, p, hlen);
-    host[hlen] = '\0';
-
-    *port = parse_number(colon + 1, (size_t)(host_end - colon - 1), 65535);
-    if (*port < 1) return -1;
-
-    if (query && query_sz > 0) {
-        query[0] = '\0';
-        if (qmark) {
-            size_t qlen = strlen(qmark + 1);
-            if (qlen >= query_sz) return -2;
-            memcpy(query, qmark + 1, qlen);
-            query[qlen] = '\0';
-        }
-    }
-    return 0;
 }
 
 int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
@@ -92,44 +42,6 @@ int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char 
 
     int n = snprintf(path, path_sz, "%s%s", *p == '/' ? "" : "/", p);
     return n > 0 && (size_t)n < path_sz ? 0 : -1;
-}
-
-static int is_hex(char c) {
-    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') || (c >= 'a' && c <= 'f');
-}
-
-int get_param(const char *query, const char *key, char *val, size_t val_sz) {
-    size_t klen = strlen(key);
-    const char *p = query;
-    while (p && *p) {
-        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
-            const char *v = p + klen + 1;
-            const char *end = strchr(v, '&');
-            size_t vlen = end ? (size_t)(end - v) : strlen(v);
-            if (vlen >= val_sz) vlen = val_sz - 1;
-            memcpy(val, v, vlen);
-            val[vlen] = '\0';
-            char *src = val;
-            char *dst = val;
-            while (*src) {
-                if (src[0] == '%' && is_hex(src[1]) && is_hex(src[2])) {
-                    char hex[3];
-                    hex[0] = src[1];
-                    hex[1] = src[2];
-                    hex[2] = '\0';
-                    *dst++ = (char)strtol(hex, NULL, 16);
-                    src += 3;
-                    continue;
-                }
-                *dst++ = *src++;
-            }
-            *dst = '\0';
-            return 1;
-        }
-        p = strchr(p, '&');
-        if (p) ++p;
-    }
-    return 0;
 }
 
 static const char *skip_ws(const char *p) {
@@ -338,56 +250,6 @@ static int scan_config(const char *json, file_config_t *cfg, int *seen, int *usa
     p = skip_ws(p);
     if (*p) return syntax_error(err, err_sz, json, p, "unexpected text after the object");
     return 0;
-}
-
-void scrub_uri_passphrase(char *uri) {
-    static const char key[] = "passphrase=";
-    for (size_t i = 0; uri[i]; ++i) {
-        int at_param_start = i > 0 && (uri[i - 1] == '?' || uri[i - 1] == '&');
-        if (!at_param_start || strncmp(uri + i, key, sizeof key - 1) != 0) continue;
-        i += sizeof key - 1;
-        while (uri[i] && uri[i] != '&')
-            uri[i++] = '*';
-        if (!uri[i]) break;
-    }
-}
-
-void redact_srt_uri(const char *uri, char *out, size_t out_sz) {
-    static const char key[] = "passphrase=";
-    static const char mask[] = "<redacted>";
-    size_t used = 0;
-    if (!out || out_sz == 0) return;
-
-    for (size_t i = 0; uri[i];) {
-        int at_param_start = i > 0 && (uri[i - 1] == '?' || uri[i - 1] == '&');
-        if (at_param_start && strncmp(uri + i, key, sizeof key - 1) == 0) {
-            const char *pieces[2] = {key, mask};
-            for (int k = 0; k < 2; ++k) {
-                for (const char *c = pieces[k]; *c; ++c) {
-                    if (used + 1 < out_sz) out[used++] = *c;
-                }
-            }
-            i += sizeof key - 1;
-            while (uri[i] && uri[i] != '&')
-                ++i;
-            continue;
-        }
-        if (used + 1 < out_sz) out[used++] = uri[i];
-        ++i;
-    }
-    out[used] = '\0';
-}
-
-int check_passphrase(const char *key, const char *passphrase, char *err, size_t err_sz) {
-    size_t len = strlen(passphrase);
-    if (len == 0) return 0;
-    if (len >= PASSPHRASE_MIN_LEN && len <= PASSPHRASE_MAX_LEN) return 0;
-    if (err && err_sz > 0) {
-        snprintf(err, err_sz,
-                 "\"%s\" must be %d to %d characters (got %zu); use \"\" to disable encryption",
-                 key, PASSPHRASE_MIN_LEN, PASSPHRASE_MAX_LEN, len);
-    }
-    return -1;
 }
 
 static int port_in_range(int port) {

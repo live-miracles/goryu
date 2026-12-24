@@ -17,8 +17,11 @@ WARN=(-Wall -Wextra -Werror)
 INCLUDES=(-Itests/unit/fake)
 
 declare -A SOURCES=(
-    [test_relay_config]="src/relay_config.c"
-    [test_relay_options]="src/relay_options.c src/relay_config.c"
+    [test_parse_number]="src/parse_number.c"
+    [test_srt_settings]="src/srt_settings.c"
+    [test_srt_uri]="src/srt_uri.c src/srt_settings.c src/parse_number.c"
+    [test_relay_config]="src/relay_config.c src/srt_settings.c src/parse_number.c"
+    [test_relay_options]="src/relay_options.c src/relay_config.c src/srt_uri.c src/srt_settings.c src/parse_number.c"
     [test_backoff_json]="src/backoff.c src/json_out.c src/ratelimit.c"
     [test_timed_send]="src/timed_send.c"
     [test_publish_hook]="src/publish_hook.c src/json_out.c src/timed_send.c src/ratelimit.c src/log_limit.c"

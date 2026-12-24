@@ -4,9 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "parse_number.h"
 #include "relay_config.h"
-
-#define URI_QUERY_SIZE 1024 /* with the terminator */
+#include "srt_uri.h"
 
 static int fail(char *err, size_t err_sz, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
@@ -20,141 +20,6 @@ static int fail(char *err, size_t err_sz, const char *fmt, ...) {
         va_end(ap);
     }
     return -1;
-}
-
-/* Every query piece is name=value with a name Goryu knows, given once: of two passphrases
- * the first counted, and an empty one means no encryption. An unknown piece is never shown:
- * it may be the rest of a passphrase that holds a bare "&". */
-static int check_uri_names(const char *query, const char *which, char *err, size_t err_sz) {
-    static const char *const known[] = {"mode",       "transtype",  "groupconnect", "latency",
-                                        "rcvlatency", "passphrase", "pbkeylen",     "streamid"};
-    enum { KNOWN_COUNT = sizeof known / sizeof known[0] };
-    int seen[KNOWN_COUNT] = {0};
-    for (const char *p = query; *p;) {
-        size_t len = strcspn(p, "&");
-        size_t name_len = strcspn(p, "=&");
-        if (len > 0) { /* "&&" and a trailing "&" say nothing */
-            int i = 0;
-            while (i < KNOWN_COUNT && !(p[name_len] == '=' && strlen(known[i]) == name_len &&
-                                        memcmp(p, known[i], name_len) == 0))
-                ++i;
-            if (i == KNOWN_COUNT) {
-                return fail(err, err_sz,
-                            "Bad %s URI: every option must be name=value, with a name from: mode, "
-                            "transtype, groupconnect, latency, rcvlatency, passphrase, pbkeylen, "
-                            "streamid (write a \"&\" in a value as %%26)",
-                            which);
-            }
-            if (seen[i]++)
-                return fail(err, err_sz, "Bad %s URI: \"%s\" is given twice", which, known[i]);
-        }
-        p += len;
-        if (*p) ++p;
-    }
-    return 0;
-}
-
-static int is_one_of(const char *text, const char *const *allowed) {
-    for (; *allowed; ++allowed) {
-        if (strcmp(text, *allowed) == 0) return 1;
-    }
-    return 0;
-}
-
-static opt_int_t number(int value) {
-    return (opt_int_t){.given = 1, .value = value};
-}
-
-/* passphrase was checked: it fits. */
-static void give_passphrase(srt_settings_t *s, const char *passphrase) {
-    s->passphrase_given = 1;
-    memcpy(s->passphrase, passphrase, strnlen(passphrase, sizeof s->passphrase - 1));
-}
-
-/* The two-URI form takes SRT options from the query strings, so they are checked here like
- * the config file's keys. */
-static int read_uri_options(const char *query, const char *which, srt_settings_t *s, char *err,
-                            size_t err_sz) {
-    static const char *const on_off[] = {"0", "1", NULL};
-    static const char *const key_lengths[] = {"0", "16", "24", "32", NULL};
-    static const char *const transtypes[] = {"live", "file", NULL};
-    static const char *const modes[] = {"caller", "listener", NULL};
-    const struct {
-        const char *name;
-        opt_int_t *out;
-    } latencies[] = {{"latency", &s->latency_ms}, {"rcvlatency", &s->rcvlatency_ms}};
-    char val[URI_QUERY_SIZE]; /* no value is longer than the query, so none is cut */
-    char reason[256];
-
-    if (check_uri_names(query, which, err, err_sz) != 0) return -1;
-    if (strstr(query, "%00")) {
-        /* It would end the value there: a passphrase that starts with it is empty, and an empty
-         * one means no encryption. */
-        return fail(err, err_sz, "Bad %s URI: an option must not contain %%00", which);
-    }
-    for (size_t i = 0; i < sizeof latencies / sizeof latencies[0]; ++i) {
-        if (!get_param(query, latencies[i].name, val, sizeof val)) continue;
-        int ms = parse_number(val, strlen(val), 65535); /* the SRT handshake carries 16 bits */
-        if (ms < 0) {
-            return fail(err, err_sz,
-                        "Bad %s URI: \"%s\" must be a whole number of milliseconds, 0 to 65535",
-                        which, latencies[i].name);
-        }
-        *latencies[i].out = number(ms);
-    }
-    /* It changes nothing: the input always listens and the output always calls. It is checked
-     * because a ";" typed for the "&" after it hides the next option, the passphrase included. */
-    if (get_param(query, "mode", val, sizeof val) && !is_one_of(val, modes))
-        return fail(err, err_sz, "Bad %s URI: \"mode\" must be caller or listener", which);
-    if (get_param(query, "groupconnect", val, sizeof val)) {
-        if (!is_one_of(val, on_off))
-            return fail(err, err_sz, "Bad %s URI: \"groupconnect\" must be 0 or 1", which);
-        s->groupconnect = number(val[0] == '1');
-    }
-    if (get_param(query, "pbkeylen", val, sizeof val)) {
-        if (!is_one_of(val, key_lengths))
-            return fail(err, err_sz, "Bad %s URI: \"pbkeylen\" must be 0, 16, 24 or 32", which);
-        s->pbkeylen = number(parse_number(val, strlen(val), 32));
-    }
-    if (get_param(query, "transtype", val, sizeof val)) {
-        if (!is_one_of(val, transtypes))
-            return fail(err, err_sz, "Bad %s URI: \"transtype\" must be live or file", which);
-        s->transtype = val[0] == 'l' ? TRANSTYPE_LIVE : TRANSTYPE_FILE;
-    }
-    if (get_param(query, "passphrase", val, sizeof val)) {
-        if (check_passphrase("passphrase", val, reason, sizeof reason) != 0)
-            return fail(err, err_sz, "Bad %s URI: %s", which, reason);
-        give_passphrase(s, val);
-    }
-    get_param(query, "streamid", s->default_streamid, sizeof s->default_streamid);
-    return 0;
-}
-
-/* A host name or an IPv4 address, or "" or "*" for any. The host is logged when it does not
- * resolve, and anything else in it can be a passphrase in the wrong place
- * ("srt://host:1&passphrase=..."). */
-static int is_host(const char *host) {
-    return host[strspn(
-               host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_*")] == '\0';
-}
-
-/* Splits one of the two URIs ("input" or "output") and reads its options. */
-static int read_srt_uri(const char *uri, const char *which, char *host, size_t host_sz, int *port,
-                        srt_settings_t *s, char *err, size_t err_sz) {
-    char scheme[8], query[URI_QUERY_SIZE];
-    int rc = parse_uri(uri, scheme, sizeof scheme, host, host_sz, port, query, sizeof query);
-    if (rc == -2) {
-        return fail(err, err_sz, "Bad %s URI: its options are longer than %zu bytes", which,
-                    sizeof query - 1);
-    }
-    if (rc != 0 || !is_host(host)) {
-        /* Not shown, not even redacted: where a passphrase ends in it is a guess. */
-        return fail(err, err_sz, "Bad %s URI: expected srt://host:port, then ?options", which);
-    }
-    if (strcmp(scheme, "srt") != 0) {
-        return fail(err, err_sz, "%s URI must use srt://", which[0] == 'i' ? "Input" : "Output");
-    }
-    return read_uri_options(query, which, s, err, err_sz);
 }
 
 static int read_uris(const char *in_uri, const char *out_uri, relay_options_t *opts, char *err,
@@ -171,10 +36,10 @@ static int read_uris(const char *in_uri, const char *out_uri, relay_options_t *o
 /* What a config file gives both sides; the passphrase was checked with the file. */
 static void config_settings(srt_settings_t *s, int latency_ms, const char *passphrase) {
     s->transtype = TRANSTYPE_LIVE;
-    s->latency_ms = number(latency_ms);
+    s->latency_ms = opt_int(latency_ms);
     if (!passphrase[0]) return;
-    give_passphrase(s, passphrase);
-    s->pbkeylen = number(16);
+    set_passphrase(s, passphrase);
+    s->pbkeylen = opt_int(16);
 }
 
 static int read_config_file(const char *path, relay_options_t *opts, char *err, size_t err_sz) {
@@ -190,7 +55,7 @@ static int read_config_file(const char *path, relay_options_t *opts, char *err, 
     snprintf(opts->in_host, sizeof opts->in_host, "%s", cfg.input_host);
     opts->in_port = cfg.input_port;
     config_settings(&opts->in_srt, 240, cfg.passphrase);
-    opts->in_srt.groupconnect = number(1);
+    opts->in_srt.groupconnect = opt_int(1);
     opts->reader_port = cfg.reader_port;
     if (!cfg.reader_port) {
         snprintf(opts->out_host, sizeof opts->out_host, "%s", cfg.output_host);
