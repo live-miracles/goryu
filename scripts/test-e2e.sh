@@ -2085,8 +2085,10 @@ scenario_bonded_link_loss_one() {
     check "a plain publisher on link 2 loses messages" readers_are plain ".missing > 50"
 }
 
-# Both legs lose 15 %, each on its own: about 110 of the 5000 messages are lost on both, so
-# the bond is whole only if retransmission brings them back within the latency.
+# Both legs lose 15 %, each on its own, for at least 8 s: about 60 messages are lost on both,
+# so the bond is whole only if retransmission brings them back within the latency. The loss ends
+# before the stream does, because libsrt cannot recover the last packet: the receiver misses a
+# packet only when a later one arrives.
 scenario_bonded_link_loss_both() {
     ports 79
     links_relay || return
@@ -2099,10 +2101,12 @@ scenario_bonded_link_loss_both() {
     check "leg 2 reports loss" leg_ge demo/bond "$LINK2" .recvLossTotal 100
     check "leg 1 got retransmissions" leg_ge demo/bond "$LINK1" .retransTotal 100
     check "leg 2 got retransmissions" leg_ge demo/bond "$LINK2" .retransTotal 100
-    check "the publisher sends all 5000 messages" published 20
-    sleep 1
     check "link 1 lost packets both ways" lost_between 8 20 1
     check "link 2 lost packets both ways" lost_between 8 20 2
+    check "the loss ends while the publisher still sends" kill -0 "$PUB_PID"
+    check "both links stop losing" both_links delay 20ms
+    check "the publisher sends all 5000 messages" published 20
+    sleep 1
     check "the reader got every message once and in order" readers_are bond "$WHOLE and .messages == 5000"
 }
 
