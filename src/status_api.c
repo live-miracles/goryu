@@ -36,6 +36,12 @@
 static log_limit_t g_client_log =
     LOG_LIMIT("Status client", STATUS_LOG_MAX_PER_WINDOW, STATUS_LOG_WINDOW_MS);
 
+/* A client that cannot be accepted (no file descriptors left) stays queued, so the port stays
+ * ready: without a pause the thread used a whole core until one was free. */
+#define STATUS_ERROR_PAUSE_MS 100
+static log_limit_t g_accept_log =
+    LOG_LIMIT("Status accept error", STATUS_LOG_MAX_PER_WINDOW, STATUS_LOG_WINDOW_MS);
+
 static int g_status_port = 8081;
 static long long g_started_at_ms = 0;
 static int g_serving = 0;
@@ -135,7 +141,15 @@ static void *status_http_main(void *arg) {
         if (ready <= 0) continue;
 
         int client = accept(srv, NULL, NULL);
-        if (client < 0) continue;
+        if (client < 0) {
+            int error = errno;
+            set_last_errorf("status accept(): %s", strerror(error));
+            if (log_limit_allow(&g_accept_log)) {
+                relay_logf("status accept(): %s\n", strerror(error));
+            }
+            sleep_ms(STATUS_ERROR_PAUSE_MS);
+            continue;
+        }
 
         struct timeval client_tv = {STATUS_CLIENT_TIMEOUT_S, 0};
         setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &client_tv, sizeof client_tv);

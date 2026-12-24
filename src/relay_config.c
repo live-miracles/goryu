@@ -58,7 +58,7 @@ int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_
         query[0] = '\0';
         if (qmark) {
             size_t qlen = strlen(qmark + 1);
-            if (qlen >= query_sz) qlen = query_sz - 1;
+            if (qlen >= query_sz) return -2;
             memcpy(query, qmark + 1, qlen);
             query[qlen] = '\0';
         }

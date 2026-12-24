@@ -89,6 +89,26 @@ static int check_uri_options(const char *query, const char *which, char *err, si
     return 0;
 }
 
+/* Splits one of the two URIs ("input" or "output") and checks its options. */
+static int split_srt_uri(const char *uri, const char *which, char *host, size_t host_sz, int *port,
+                         char *query, size_t query_sz, char *err, size_t err_sz) {
+    char scheme[8];
+    int rc = parse_uri(uri, scheme, sizeof scheme, host, host_sz, port, query, query_sz);
+    if (rc == -2) {
+        return fail(err, err_sz, "Bad %s URI: its options are longer than %zu bytes", which,
+                    query_sz - 1);
+    }
+    if (rc != 0) {
+        char redacted[2048];
+        redact_srt_uri(uri, redacted, sizeof redacted);
+        return fail(err, err_sz, "Bad %s URI: %s", which, redacted);
+    }
+    if (strcmp(scheme, "srt") != 0) {
+        return fail(err, err_sz, "%s URI must use srt://", which[0] == 'i' ? "Input" : "Output");
+    }
+    return check_uri_options(query, which, err, err_sz);
+}
+
 /* The SRT URIs of a config file: the listener's and the downstream's, "" when the relay
  * serves readers. */
 static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, char *out_uri,
@@ -142,25 +162,15 @@ int parse_relay_options(int argc, char *argv[], const char *status_port_env, rel
     }
 
     /* A URI can carry a passphrase, so only a redacted copy is ever written down. */
-    char in_redacted[sizeof in_uri];
-    redact_srt_uri(in_uri, in_redacted, sizeof in_redacted);
     redact_srt_uri(out_uri, opts->out_uri_redacted, sizeof opts->out_uri_redacted);
 
-    char in_scheme[8], out_scheme[8];
-    if (parse_uri(in_uri, in_scheme, sizeof in_scheme, opts->in_host, sizeof opts->in_host,
-                  &opts->in_port, opts->in_query, sizeof opts->in_query) < 0) {
-        return fail(err, err_sz, "Bad input URI: %s", in_redacted);
-    }
-    if (strcmp(in_scheme, "srt") != 0) return fail(err, err_sz, "Input URI must use srt://");
-    if (check_uri_options(opts->in_query, "input", err, err_sz) < 0) return -1;
-    if (!opts->reader_port) {
-        if (parse_uri(out_uri, out_scheme, sizeof out_scheme, opts->out_host, sizeof opts->out_host,
-                      &opts->out_port, opts->out_query, sizeof opts->out_query) < 0) {
-            return fail(err, err_sz, "Bad output URI: %s", opts->out_uri_redacted);
-        }
-        if (strcmp(out_scheme, "srt") != 0) return fail(err, err_sz, "Output URI must use srt://");
-        if (check_uri_options(opts->out_query, "output", err, err_sz) < 0) return -1;
-    }
+    if (split_srt_uri(in_uri, "input", opts->in_host, sizeof opts->in_host, &opts->in_port,
+                      opts->in_query, sizeof opts->in_query, err, err_sz) != 0)
+        return -1;
+    if (!opts->reader_port &&
+        split_srt_uri(out_uri, "output", opts->out_host, sizeof opts->out_host, &opts->out_port,
+                      opts->out_query, sizeof opts->out_query, err, err_sz) != 0)
+        return -1;
 
     if (status_port_env && status_port_env[0]) {
         if (parse_port(status_port_env, &opts->status_port) == 0) opts->status_port_env_ignored = 1;

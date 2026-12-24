@@ -2,6 +2,7 @@
  * config file form, the two-URI form, the status port override and every way they can
  * be refused. No libsrt and no logging: a problem is a message, so it can be checked. */
 
+#include "../../src/relay_config.h"
 #include "../../src/relay_options.h"
 #include "test.h"
 
@@ -238,6 +239,32 @@ static void test_a_uri_option_goryu_does_not_know_is_refused(void) {
 /* SRT_BONDING_STATUS_PORT is the only way to move the status port in the two-URI form,
  * and it overrides the file's status_port too. A value that is not a port is ignored,
  * and the caller is told, instead of the port silently staying where it was. */
+/* A query that was cut to fit could lose its passphrase, or the end of it, and the relay
+ * would run without encryption or with another key. */
+static void test_a_uri_with_too_long_a_query_is_refused(void) {
+    relay_options_t o;
+    char err[512];
+    char name[1100], uri[1200], pass[64];
+    for (int len = 1; len < (int)sizeof name; ++len) {
+        memset(name, 'x', (size_t)len);
+        name[len] = '\0';
+        int query_len = snprintf(uri, sizeof uri, "srt://127.0.0.1:10081?streamid=%s&passphrase=%s",
+                                 name, "placeholder-0123456789") -
+                        (int)strlen("srt://127.0.0.1:10081?");
+        int fits = query_len <= 1023;
+        CHECK(parse_uris(uri, "srt://127.0.0.1:10080", NULL, &o, err) == (fits ? 0 : -1));
+        if (fits) {
+            CHECK(get_param(o.in_query, "passphrase", pass, sizeof pass));
+            CHECK_STR(pass, "placeholder-0123456789");
+        } else {
+            CHECK(strstr(err, "Bad input URI") && strstr(err, "1023") &&
+                  !strstr(err, "0123456789"));
+        }
+        CHECK(parse_uris("srt://0.0.0.0:10081", uri, NULL, &o, err) == (fits ? 0 : -1));
+        if (!fits) CHECK(strstr(err, "Bad output URI") && strstr(err, "1023"));
+    }
+}
+
 static void test_the_status_port_override(void) {
     relay_options_t o;
     char err[512];
@@ -345,6 +372,7 @@ int main(void) {
     test_a_refused_uri_never_echoes_its_passphrase();
     test_a_uri_option_with_a_bad_value_is_refused();
     test_a_uri_option_goryu_does_not_know_is_refused();
+    test_a_uri_with_too_long_a_query_is_refused();
     test_the_status_port_override();
     test_the_wrong_number_of_arguments();
     test_the_publish_hook_comes_from_the_config_file_only();
