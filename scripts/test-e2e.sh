@@ -38,7 +38,8 @@ for tool in ffmpeg curl jq ss; do
 done
 [[ -x "$BIN" ]] || { echo "ERROR: $BIN not found; run scripts/build-local.sh" >&2; exit 2; }
 
-WORK="$(mktemp -d)"
+ROOT="$(mktemp -d)"
+WORK="$ROOT" # a directory of its own for each scenario, once one runs
 PIDS=()
 PASS=0
 FAIL=0
@@ -53,7 +54,7 @@ cleanup() {
     # A scenario running in parallel is this script again: SIGTERM lets it clean up after itself.
     if ((${#RUNNING[@]})); then kill -TERM "${!RUNNING[@]}" 2>/dev/null; wait "${!RUNNING[@]}" 2>/dev/null; fi
     kill_pids
-    rm -rf "$WORK"
+    rm -rf "$ROOT"
 }
 trap cleanup EXIT
 
@@ -1196,9 +1197,11 @@ write_serve_config() { # write_serve_config <file> [<more keys, starting with a 
 }
 
 # start_readers <name> <streamid> [reader_client options...]: sets READER_PID; the report is
-# $WORK/<name>.json. Waits until every connection has been tried.
+# $WORK/<name>.json. Waits until every connection has been tried, so it removes the report of
+# an earlier use of the name.
 start_readers() {
     local name="$1" sid="$2"; shift 2
+    rm -f "$WORK/$name.json"
     LD_LIBRARY_PATH="$LIB_DIR" "$READER_CLIENT" --port "$OUT" --streamid "$sid" --report "$WORK/$name.json" "$@" \
         >>"$WORK/reader.log" 2>&1 &
     READER_PID=$!
@@ -1747,7 +1750,6 @@ serve_load() { # serve_load <plain|bonded>
             readers_are churn '.messages > 0' &>/dev/null && churned=$((churned + 10))
             kill -$((cycle++ % 2 ? 9 : 15)) "$READER_PID"
             { wait "$READER_PID"; } 2>/dev/null
-            rm -f "$WORK/churn.json"
         done
         [[ -z "$old" ]] || { kill -KILL "$old"; wait "$old"; } 2>/dev/null
         old=""
@@ -1830,6 +1832,16 @@ keep_logs() { # keep_logs <scenario>
     find "$WORK" -maxdepth 1 -type f \( -name '*.log' -o -name '*.json' \) -exec cp -t "$E2E_KEEP/$1" {} +
 }
 
+skipped() { [[ "${E2E_SKIP_BONDED:-0}" == 1 && ("$1" == bonded* || "$1" == churn) ]]; }
+
+# Builds the programs in tests/e2e/ that a scenario runs.
+build_tools_for() { # build_tools_for <scenario>
+    if [[ "$1" == bonded* || "$1" == churn || "$1" == *serve* ]]; then build_bonded_caller || return 1; fi
+    if [[ "$1" == *serve* ]]; then build_test_tool reader-client || return 1; fi
+    if [[ "$1" == downstream_drops || "$1" == *hook* ]]; then build_test_tool closing-sink || return 1; fi
+    if [[ "$1" == *hook* ]]; then build_test_tool hook-server || return 1; fi
+}
+
 # --- in parallel ------------------------------------------------------------
 
 # Waits for one running scenario, prints its output whole and adds up its counts.
@@ -1854,11 +1866,10 @@ reap_one() {
 if ((JOBS > 1 && ${#SELECTED[@]} > 1)); then
     [[ -z "$(printf '%s\n' "${SELECTED[@]}" | sort | uniq -d)" ]] ||
         { echo "ERROR: a scenario is named twice; its ports would clash with E2E_JOBS" >&2; exit 2; }
-    names=" ${SELECTED[*]} "
-    [[ "${E2E_SKIP_BONDED:-0}" != 1 && "$names" =~ \ (bonded|churn) ]] && build_bonded_caller
-    [[ "$names" == *serve* ]] && build_bonded_caller && build_test_tool reader-client
-    [[ "$names" =~ downstream_drops|hook ]] && build_test_tool closing-sink
-    [[ "$names" == *hook* ]] && build_test_tool hook-server
+    for name in "${SELECTED[@]}"; do
+        # A build that fails is reported by the scenarios that need it.
+        skipped "$name" || build_tools_for "$name" || break
+    done
     for name in "${SELECTED[@]}"; do
         ((${#RUNNING[@]} >= JOBS)) && reap_one
         E2E_JOBS=1 bash "$REPO_DIR/scripts/test-e2e.sh" "$name" >"$WORK/$name.out" 2>&1 &
@@ -1873,26 +1884,14 @@ fi
 
 for name in "${SELECTED[@]}"; do
     CURRENT="$name"
-    if [[ "$name" == bonded* || "$name" == churn ]]; then
-        if [[ "${E2E_SKIP_BONDED:-0}" == 1 ]]; then echo "== $name (skipped)"; continue; fi
-        if ! build_bonded_caller; then
-            echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the bonded caller could not be built"); echo "  FAIL  bonded caller is available"
-            continue
-        fi
-    fi
-    if [[ "$name" == downstream_drops ]] && ! build_test_tool closing-sink; then
-        echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the closing sink could not be built"); echo "  FAIL  closing sink is available"
-        continue
-    fi
-    if [[ "$name" == *hook* ]] && ! { build_test_tool closing-sink && build_test_tool hook-server; }; then
-        echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the hook server could not be built"); echo "  FAIL  hook server is available"
-        continue
-    fi
-    if [[ "$name" == *serve* ]] && ! { build_bonded_caller && build_test_tool reader-client; }; then
-        echo "== $name"; FAIL=$((FAIL + 1)); FAILED+=("$name: the publisher or the reader client could not be built"); echo "  FAIL  the publisher and the reader client are available"
-        continue
-    fi
+    if skipped "$name"; then echo "== $name (skipped)"; continue; fi
     echo "== $name"
+    WORK="$ROOT/$name"
+    rm -rf "$WORK"; mkdir "$WORK" # empty also when a scenario is named twice
+    if ! build_tools_for "$name"; then
+        FAIL=$((FAIL + 1)); FAILED+=("$name: its test programs could not be built"); echo "  FAIL  the test programs are available"
+        continue
+    fi
     for log in g sink pub bonded hook reader; do : >"$WORK/$log.log"; done
     failed_before=$FAIL
     SNAPSHOT_TAKEN=
