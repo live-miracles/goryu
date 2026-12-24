@@ -195,6 +195,15 @@ static int read_uri_options(const char *query, const char *which, srt_settings_t
             return fail(err, err_sz, "Bad %s URI: %s", which, reason);
         set_passphrase(s, val);
     }
+    /* The other options refuse the rest of the query by its value. A streamid takes it, and the
+     * relay would run without the passphrase and log it. */
+    if (strstr(query, ";passphrase=")) {
+        return fail(
+            err, err_sz,
+            "Bad %s URI: options are separated by \"&\", but \"passphrase\" follows a \";\" "
+            "(write a \";\" in a value as %%3B)",
+            which);
+    }
     get_param(query, "streamid", s->default_streamid, sizeof s->default_streamid);
     return 0;
 }

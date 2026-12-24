@@ -220,6 +220,24 @@ static void test_a_mode_that_is_not_one_is_refused(void) {
     check_uri_accepted("mode=listener");
 }
 
+/* A ";" typed for the "&" made the passphrase a part of the streamid: no encryption, and the
+ * passphrase in the log. */
+static void test_a_passphrase_after_a_semicolon_is_refused_and_not_shown(void) {
+    static const char expected[] =
+        "options are separated by \"&\", but \"passphrase\" follows a \";\" (write a \";\" in a "
+        "value as %3B)";
+    check_uri_refused("streamid=a;passphrase=placeholder-0123", expected);
+    check_uri_refused("streamid=;passphrase=", expected);
+    check_uri_refused("streamid=a;latency=200;passphrase=placeholder-0123&latency=200", expected);
+    check_uri_refused("passphrase=placeholder-0123&streamid=a;passphrase=b", expected);
+    check_uri_refused("passphrase=placeholder-0123;passphrase=b", expected);
+    /* a ";" is legal in a value */
+    check_uri_accepted("streamid=a;b;c=d");
+    check_uri_accepted("streamid=a;b&passphrase=placeholder;0123");
+    check_uri_accepted("streamid=a;passphrases=b");
+    check_uri_accepted("streamid=a%3Bpassphrase=b");
+}
+
 /* It ends the value where it is decoded: a passphrase that starts with one was empty, which
  * means no encryption. */
 static void test_an_option_with_a_nul_byte_is_refused(void) {
@@ -367,6 +385,7 @@ int main(void) {
     test_a_host_that_cannot_be_one_is_refused_and_not_shown();
     test_a_repeated_option_is_refused();
     test_a_mode_that_is_not_one_is_refused();
+    test_a_passphrase_after_a_semicolon_is_refused_and_not_shown();
     test_an_option_with_a_nul_byte_is_refused();
     test_an_option_with_a_bad_value_is_refused();
     test_a_long_value_is_checked_whole();
