@@ -6,6 +6,8 @@
 
 #include "relay_config.h"
 
+#define URI_QUERY_SIZE 1024 /* with the terminator */
+
 static int fail(char *err, size_t err_sz, const char *fmt, ...)
     __attribute__((format(printf, 3, 4)));
 
@@ -20,24 +22,36 @@ static int fail(char *err, size_t err_sz, const char *fmt, ...) {
     return -1;
 }
 
-/* Every query piece is name=value with a name Goryu knows. The offending piece is never
- * shown: it may be the rest of a passphrase that holds a bare "&". */
-static int uri_names_are_known(const char *query) {
+/* Every query piece is name=value with a name Goryu knows, given once: of two passphrases
+ * the first counted, and an empty one means no encryption. An unknown piece is never shown:
+ * it may be the rest of a passphrase that holds a bare "&". */
+static int check_uri_names(const char *query, const char *which, char *err, size_t err_sz) {
     static const char *const known[] = {"mode",       "transtype",  "groupconnect", "latency",
                                         "rcvlatency", "passphrase", "pbkeylen",     "streamid"};
+    enum { KNOWN_COUNT = sizeof known / sizeof known[0] };
+    int seen[KNOWN_COUNT] = {0};
     for (const char *p = query; *p;) {
         size_t len = strcspn(p, "&");
         size_t name_len = strcspn(p, "=&");
-        int ok = len == 0; /* "&&" and a trailing "&" say nothing */
-        for (size_t i = 0; !ok && i < sizeof known / sizeof known[0]; ++i) {
-            ok = p[name_len] == '=' && strlen(known[i]) == name_len &&
-                 memcmp(p, known[i], name_len) == 0;
+        if (len > 0) { /* "&&" and a trailing "&" say nothing */
+            int i = 0;
+            while (i < KNOWN_COUNT && !(p[name_len] == '=' && strlen(known[i]) == name_len &&
+                                        memcmp(p, known[i], name_len) == 0))
+                ++i;
+            if (i == KNOWN_COUNT) {
+                return fail(err, err_sz,
+                            "Bad %s URI: every option must be name=value, with a name from: mode, "
+                            "transtype, groupconnect, latency, rcvlatency, passphrase, pbkeylen, "
+                            "streamid (write a \"&\" in a value as %%26)",
+                            which);
+            }
+            if (seen[i]++)
+                return fail(err, err_sz, "Bad %s URI: \"%s\" is given twice", which, known[i]);
         }
-        if (!ok) return 0;
         p += len;
         if (*p) ++p;
     }
-    return 1;
+    return 0;
 }
 
 static int is_one_of(const char *text, const char *const *allowed) {
@@ -64,20 +78,15 @@ static int read_uri_options(const char *query, const char *which, srt_settings_t
     static const char *const on_off[] = {"0", "1", NULL};
     static const char *const key_lengths[] = {"0", "16", "24", "32", NULL};
     static const char *const transtypes[] = {"live", "file", NULL};
+    static const char *const modes[] = {"caller", "listener", NULL};
     const struct {
         const char *name;
         opt_int_t *out;
     } latencies[] = {{"latency", &s->latency_ms}, {"rcvlatency", &s->rcvlatency_ms}};
-    char val[512];
+    char val[URI_QUERY_SIZE]; /* no value is longer than the query, so none is cut */
     char reason[256];
 
-    if (!uri_names_are_known(query)) {
-        return fail(err, err_sz,
-                    "Bad %s URI: every option must be name=value, with a name from: mode, "
-                    "transtype, groupconnect, latency, rcvlatency, passphrase, pbkeylen, streamid "
-                    "(write a \"&\" in a value as %%26)",
-                    which);
-    }
+    if (check_uri_names(query, which, err, err_sz) != 0) return -1;
     if (strstr(query, "%00")) {
         /* It would end the value there: a passphrase that starts with it is empty, and an empty
          * one means no encryption. */
@@ -93,6 +102,10 @@ static int read_uri_options(const char *query, const char *which, srt_settings_t
         }
         *latencies[i].out = number(ms);
     }
+    /* It changes nothing: the input always listens and the output always calls. It is checked
+     * because a ";" typed for the "&" after it hides the next option, the passphrase included. */
+    if (get_param(query, "mode", val, sizeof val) && !is_one_of(val, modes))
+        return fail(err, err_sz, "Bad %s URI: \"mode\" must be caller or listener", which);
     if (get_param(query, "groupconnect", val, sizeof val)) {
         if (!is_one_of(val, on_off))
             return fail(err, err_sz, "Bad %s URI: \"groupconnect\" must be 0 or 1", which);
@@ -117,16 +130,24 @@ static int read_uri_options(const char *query, const char *which, srt_settings_t
     return 0;
 }
 
+/* A host name or an IPv4 address, or "" or "*" for any. The host is logged when it does not
+ * resolve, and anything else in it can be a passphrase in the wrong place
+ * ("srt://host:1&passphrase=..."). */
+static int is_host(const char *host) {
+    return host[strspn(
+               host, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-_*")] == '\0';
+}
+
 /* Splits one of the two URIs ("input" or "output") and reads its options. */
 static int read_srt_uri(const char *uri, const char *which, char *host, size_t host_sz, int *port,
                         srt_settings_t *s, char *err, size_t err_sz) {
-    char scheme[8], query[1024];
+    char scheme[8], query[URI_QUERY_SIZE];
     int rc = parse_uri(uri, scheme, sizeof scheme, host, host_sz, port, query, sizeof query);
     if (rc == -2) {
         return fail(err, err_sz, "Bad %s URI: its options are longer than %zu bytes", which,
                     sizeof query - 1);
     }
-    if (rc != 0) {
+    if (rc != 0 || !is_host(host)) {
         /* Not shown, not even redacted: where a passphrase ends in it is a guess. */
         return fail(err, err_sz, "Bad %s URI: expected srt://host:port, then ?options", which);
     }
@@ -159,6 +180,10 @@ static void config_settings(srt_settings_t *s, int latency_ms, const char *passp
 static int read_config_file(const char *path, relay_options_t *opts, char *err, size_t err_sz) {
     file_config_t cfg;
     char reason[256];
+    /* Not shown: it can hold a passphrase. */
+    if (strstr(path, "://"))
+        return fail(err, err_sz,
+                    "Expected a config file, or an input and an output URI, but got one URI");
     if (load_config_file(path, &cfg, reason, sizeof reason) < 0) {
         return fail(err, err_sz, "Bad config file %s: %s", path, reason);
     }
