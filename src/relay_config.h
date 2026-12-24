@@ -3,13 +3,6 @@
 
 #include <stddef.h>
 
-/* libsrt accepts a passphrase of 10 to 79 bytes (SRTO_PASSPHRASE). Anything
- * else makes srt_setsockflag fail, which used to leave the relay running
- * unencrypted, so the config is refused instead. An empty passphrase means
- * "no encryption". */
-#define PASSPHRASE_MIN_LEN 10
-#define PASSPHRASE_MAX_LEN 79
-
 typedef struct file_config {
     char input_host[256];
     int input_port;
@@ -38,17 +31,6 @@ typedef struct file_config {
     char unknown_key[64];
 } file_config_t;
 
-/* The number that the first len bytes of text are, or -1 unless they are all digits, at
- * least one, and the number is at most max. For text from outside, instead of atoi, which
- * reads "abc" as 0 and "10x" as 10. */
-int parse_number(const char *text, size_t len, int max);
-
-/* Splits scheme://host:port?query. Returns 0, -1 for a URI that is not one, or -2 when only
- * the query does not fit: it is never cut, because what is lost could be the passphrase. */
-int parse_uri(const char *uri, char *scheme, size_t scheme_sz, char *host, size_t host_sz,
-              int *port, char *query, size_t query_sz);
-int get_param(const char *query, const char *key, char *val, size_t val_sz);
-
 /* Splits http://host[:port][/path][?query]. The port defaults to 80 and `path` gets the
  * request target, query included ("/" when there is none). Returns -1 for anything else:
  * another scheme, userinfo, an IPv6 literal (the relay resolves IPv4 only), a fragment, a
@@ -56,21 +38,6 @@ int get_param(const char *query, const char *key, char *val, size_t val_sz);
  * part that does not fit. */
 int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
                    size_t path_sz);
-
-/* Copies uri to out with the value of any "passphrase" parameter replaced by
- * "<redacted>", so a URI can be logged. Truncates to out_sz like snprintf. */
-void redact_srt_uri(const char *uri, char *out, size_t out_sz);
-
-/* Overwrites, in place, every byte of the value of any "passphrase" parameter in uri
- * with '*'. For the command line: the process's arguments are readable by every local
- * user (ps, /proc/<pid>/cmdline), so the two-URI form scrubs its passphrase once it has
- * been read. */
-void scrub_uri_passphrase(char *uri);
-
-/* Returns 0 for an empty passphrase or one of 10 to 79 bytes. Otherwise -1,
- * with a message in err that names the key (for example "passphrase" or
- * "output_passphrase") and states the length, never the passphrase. */
-int check_passphrase(const char *key, const char *passphrase, char *err, size_t err_sz);
 
 /* Parses the flat JSON object that goryu.json holds: six required keys and the optional
  * output_passphrase and publish_hook, or a reader_port in place of the output keys.

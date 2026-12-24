@@ -1,9 +1,9 @@
-/* Config parsing, URI handling and passphrase rules (src/relay_config.c). */
+/* Parsing goryu.json and the publish hook's URL (src/relay_config.c). */
 
 #include "../../src/relay_config.h"
+#include "../../src/srt_settings.h"
 #include "test.h"
 
-#include <limits.h>
 #include <stdlib.h>
 
 #define CFG_FMT                                                                                    \
@@ -147,18 +147,6 @@ static void test_passphrase_error_message(void) {
     CHECK(strstr(err, "10 to 79") != NULL);
     CHECK(strstr(err, "got 5") != NULL);
     CHECK(strstr(err, "short") == NULL);
-}
-
-static void test_check_passphrase(void) {
-    char err[128];
-    CHECK(check_passphrase("passphrase", "", NULL, 0) == 0);
-    CHECK(check_passphrase("passphrase", "123456789", err, sizeof err) == -1);
-    CHECK(check_passphrase("passphrase", "1234567890", err, sizeof err) == 0);
-    /* length is counted in bytes, as libsrt does: 5 x 2-byte characters = 10 */
-    CHECK(check_passphrase("passphrase", "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", err,
-                           sizeof err) == 0);
-    CHECK(check_passphrase("passphrase", "\xc3\xa9\xc3\xa9\xc3\xa9\xc3\xa9", err, sizeof err) ==
-          -1);
 }
 
 static void test_passphrase_escapes(void) {
@@ -357,174 +345,6 @@ static void test_load_config_file(void) {
 }
 
 /* ---- URIs ---- */
-
-typedef struct {
-    const char *uri;
-    int ok;
-    const char *host;
-    int port;
-    const char *query;
-} uri_case_t;
-
-static void test_parse_number(void) {
-    CHECK(parse_number("0", 1, 65535) == 0);
-    CHECK(parse_number("65535", 5, 65535) == 65535);
-    CHECK(parse_number("65536", 5, 65535) == -1);
-    CHECK(parse_number("2147483647", 10, INT_MAX) == INT_MAX);
-    CHECK(parse_number("2147483648", 10, INT_MAX) == -1);
-    CHECK(parse_number("99999999999999999999999999", 26, INT_MAX) == -1); /* no overflow */
-    CHECK(parse_number("0080", 4, 65535) == 80);
-    CHECK(parse_number("80/path", 2, 65535) == 80); /* only len bytes are read */
-    static const char *const bad[] = {"", "abc", "10x", "x10", "-1", "+1", " 1", "1 ", "1.5"};
-    for (size_t i = 0; i < sizeof bad / sizeof bad[0]; ++i) {
-        CHECK(parse_number(bad[i], strlen(bad[i]), 65535) == -1);
-    }
-}
-
-static void test_parse_uri_table(void) {
-    static const uri_case_t cases[] = {
-        {"srt://0.0.0.0:10081?mode=listener", 1, "0.0.0.0", 10081, "mode=listener"},
-        {"srt://example.com:1", 1, "example.com", 1, ""},
-        {"srt://host:65535", 1, "host", 65535, ""},
-        {"srt://[::1]:10081", 1, "[::1]", 10081, ""},
-        {"srt://host:10081?streamid=a:b", 1, "host", 10081, "streamid=a:b"},
-        {"srt://:10081", 1, "", 10081, ""},
-        {"srt://host", 0, "", 0, ""},
-        {"srt://host:", 0, "", 0, ""},
-        {"srt://host:0", 0, "", 0, ""},
-        {"srt://host:65536", 0, "", 0, ""},
-        {"srt://host:-5", 0, "", 0, ""},
-        {"srt://host:+5", 0, "", 0, ""},
-        {"srt://host:10081abc", 0, "", 0, ""},
-        {"srt://host:1.5", 0, "", 0, ""},
-        {"srt://host:99999999999999999999", 0, "", 0, ""},
-        {"notauri", 0, "", 0, ""},
-        {"", 0, "", 0, ""},
-        {"://host:1", 1, "host", 1, ""},
-    };
-    for (size_t i = 0; i < sizeof cases / sizeof cases[0]; ++i) {
-        char scheme[8] = "", host[64] = "", query[128] = "";
-        int port = -1;
-        int rc = parse_uri(cases[i].uri, scheme, sizeof scheme, host, sizeof host, &port, query,
-                           sizeof query);
-        if (cases[i].ok) {
-            CHECK(rc == 0);
-            CHECK_STR(host, cases[i].host);
-            CHECK(port == cases[i].port);
-            CHECK_STR(query, cases[i].query);
-        } else {
-            if (rc != -1) printf("  (uri: %s)\n", cases[i].uri);
-            CHECK(rc == -1);
-        }
-    }
-}
-
-static void test_parse_uri_buffers(void) {
-    char scheme[8], host[8], query[8];
-    int port;
-    /* a host that does not fit is an error, not a silently shortened host */
-    CHECK(parse_uri("srt://0123456789:1", scheme, sizeof scheme, host, sizeof host, &port, query,
-                    sizeof query) == -1);
-    CHECK(parse_uri("srt://0123456:1", scheme, sizeof scheme, host, sizeof host, &port, query,
-                    sizeof query) == 0);
-    CHECK_STR(host, "0123456");
-    CHECK(parse_uri("verylongscheme://h:1", scheme, sizeof scheme, host, sizeof host, &port, query,
-                    sizeof query) == -1);
-    /* a query that does not fit is refused, never cut: the end may be the passphrase */
-    CHECK(parse_uri("srt://h:1?aaaaaaaaaaaaaaaaaaaa", scheme, sizeof scheme, host, sizeof host,
-                    &port, query, sizeof query) == -2);
-    CHECK(parse_uri("srt://h:1?12345678", scheme, sizeof scheme, host, sizeof host, &port, query,
-                    sizeof query) == -2);
-    CHECK(parse_uri("srt://h:1?1234567", scheme, sizeof scheme, host, sizeof host, &port, query,
-                    sizeof query) == 0);
-    CHECK_STR(query, "1234567");
-    /* a NULL query buffer is allowed */
-    CHECK(parse_uri("srt://h:1?x=1", scheme, sizeof scheme, host, sizeof host, &port, NULL, 0) ==
-          0);
-}
-
-static void test_get_param(void) {
-    char v[16];
-    CHECK(get_param("streamid=abc&x=1", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "abc");
-    CHECK(get_param("a=1&streamid=abc", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "abc");
-    CHECK(get_param("xstreamid=1", "streamid", v, sizeof v) == 0); /* not a suffix match */
-    CHECK(get_param("streamidx=1", "streamid", v, sizeof v) == 0);
-    CHECK(get_param("", "streamid", v, sizeof v) == 0);
-    CHECK(get_param("streamid", "streamid", v, sizeof v) == 0); /* no '=' */
-    CHECK(get_param("streamid=&a=1", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "");
-    CHECK(get_param("streamid=a%2Fb", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "a/b");
-    CHECK(get_param("streamid=a%2fb%20c", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "a/b c");
-    /* malformed escapes are kept as typed */
-    CHECK(get_param("streamid=a%ZZb", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "a%ZZb");
-    CHECK(get_param("streamid=ab%", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "ab%");
-    CHECK(get_param("streamid=ab%4", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "ab%4");
-    /* a value longer than the buffer is cut and terminated */
-    CHECK(get_param("streamid=0123456789abcdefXYZ", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "0123456789abcde");
-    /* only the first match counts */
-    CHECK(get_param("streamid=first&streamid=second", "streamid", v, sizeof v) == 1);
-    CHECK_STR(v, "first");
-}
-
-static void test_redact_srt_uri(void) {
-    char out[256];
-    redact_srt_uri("srt://h:1?mode=caller&passphrase=secretvalue12&pbkeylen=16", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?mode=caller&passphrase=<redacted>&pbkeylen=16");
-    redact_srt_uri("srt://h:1?passphrase=secretvalue12", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?passphrase=<redacted>");
-    redact_srt_uri("srt://h:1?a=1&passphrase=p%40ss%26w", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?a=1&passphrase=<redacted>");
-    redact_srt_uri("srt://h:1?mode=caller", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?mode=caller");
-    redact_srt_uri("", out, sizeof out);
-    CHECK_STR(out, "");
-    /* only a parameter with exactly this name is redacted */
-    redact_srt_uri("srt://h:1?xpassphrase=1&passphrasex=2", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?xpassphrase=1&passphrasex=2");
-    /* an empty value is masked too (it is still a passphrase parameter) */
-    redact_srt_uri("srt://h:1?passphrase=&a=1", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?passphrase=<redacted>&a=1");
-    /* two of them */
-    redact_srt_uri("srt://h:1?passphrase=aaaaaaaaaa&passphrase=bbbbbbbbbb", out, sizeof out);
-    CHECK_STR(out, "srt://h:1?passphrase=<redacted>&passphrase=<redacted>");
-    /* a small buffer truncates and terminates, and the secret still cannot leak */
-    char small[24];
-    redact_srt_uri("srt://h:1?passphrase=secretvalue12", small, sizeof small);
-    CHECK(strlen(small) < sizeof small);
-    CHECK(strstr(small, "secret") == NULL);
-    char one[1] = {'x'};
-    redact_srt_uri("srt://h:1", one, sizeof one);
-    CHECK(one[0] == '\0');
-    redact_srt_uri("srt://h:1", NULL, 0); /* must not crash */
-}
-
-static void scrub(const char *uri, const char *expected) {
-    char buf[256];
-    snprintf(buf, sizeof buf, "%s", uri);
-    scrub_uri_passphrase(buf);
-    CHECK_STR(buf, expected);
-}
-
-/* The command line keeps its length, so the value is overwritten, not removed. */
-static void test_scrubbing_the_passphrase_from_a_command_line_uri(void) {
-    scrub("srt://0.0.0.0:10081?mode=listener&passphrase=secret-value-1&pbkeylen=16",
-          "srt://0.0.0.0:10081?mode=listener&passphrase=**************&pbkeylen=16");
-    scrub("srt://h:1?passphrase=secret-value-1", "srt://h:1?passphrase=**************");
-    scrub("srt://h:1?passphrase=a%26b&passphrase=c", "srt://h:1?passphrase=*****&passphrase=*");
-    scrub("srt://h:1?passphrase=", "srt://h:1?passphrase=");
-    scrub("srt://h:1?mode=caller&latency=120", "srt://h:1?mode=caller&latency=120");
-    /* only a parameter named passphrase */
-    scrub("srt://h:1?xpassphrase=abc&streamid=passphrase=abc",
-          "srt://h:1?xpassphrase=abc&streamid=passphrase=abc");
-}
 
 /* ---- output_passphrase ---- */
 
@@ -810,7 +630,6 @@ int main(void) {
     test_all_three_ports_are_checked();
     test_passphrase_length_boundaries();
     test_passphrase_error_message();
-    test_check_passphrase();
     test_passphrase_escapes();
     test_unterminated_string();
     test_host_length();
@@ -824,12 +643,6 @@ int main(void) {
     test_unknown_keys_are_counted();
     test_syntax_errors_do_not_echo_the_file();
     test_load_config_file();
-    test_parse_number();
-    test_parse_uri_table();
-    test_parse_uri_buffers();
-    test_get_param();
-    test_redact_srt_uri();
-    test_scrubbing_the_passphrase_from_a_command_line_uri();
     test_output_passphrase_defaults_to_the_input_passphrase();
     test_output_passphrase_can_be_empty_or_different();
     test_output_passphrase_is_not_confused_with_passphrase();
