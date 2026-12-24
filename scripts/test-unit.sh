@@ -39,6 +39,7 @@ declare -A SOURCES=(
     [test_input]="src/input.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_readers]="src/readers.c src/ratelimit.c"
     [test_readers_threads]="src/readers.c src/ratelimit.c"
+    [test_session]="src/session.c src/input.c src/output.c src/backoff.c src/readers.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c src/net.c src/relay_config.c"
     [test_output]="src/output.c src/backoff.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c src/net.c"
 )
 
