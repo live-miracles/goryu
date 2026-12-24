@@ -28,6 +28,7 @@ declare -A SOURCES=(
     [test_runtime]="src/runtime.c"
     [test_telemetry]="src/telemetry.c src/ratelimit.c"
     [test_status_json]="src/status_json.c src/json_out.c src/telemetry.c src/ratelimit.c"
+    [test_status_api]="src/status_api.c src/timed_send.c src/ratelimit.c src/log_limit.c"
     [test_stream_state]="src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_tracker]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_tracker_threads]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
@@ -43,7 +44,7 @@ declare -A SOURCES=(
 
 # AddressSanitizer cannot see a data race or a lock taken in the wrong order, so the tests
 # that start threads run again under ThreadSanitizer.
-THREADED=(test_tracker test_tracker_threads test_publish_hook test_readers_threads test_session)
+THREADED=(test_tracker test_tracker_threads test_publish_hook test_readers_threads test_session test_status_api)
 
 JOBS="${UNIT_JOBS:-$(nproc)}"
 [[ "$JOBS" =~ ^[1-9][0-9]*$ ]] || { echo "ERROR: UNIT_JOBS must be a positive number" >&2; exit 2; }
