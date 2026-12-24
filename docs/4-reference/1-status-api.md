@@ -116,7 +116,7 @@ Each `streamStates[]` entry:
 - `rttMs`: RTT for the downstream connection
 - `latencyMs`: negotiated latency on the downstream `srt://` connection
   Goryu makes to the output (from `srt_bstats`' `msRcvTsbPdDelay`, same value
-  as `input.latencyMs`); Goryu's default `build_srt_uri()` requests
+  as `input.latencyMs`); Goryu with a config file requests
   `latency=200` here vs. `latency=240` on the bonded input listener
 - `bandwidthMbps`, `sendRateMbps`, `undecryptTotal`, `sndBufMs`: capacity,
   actual send rate, decryption failures, and send-buffer occupancy (ms) —

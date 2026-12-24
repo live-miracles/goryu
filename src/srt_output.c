@@ -72,7 +72,7 @@ static int transport_connect(SRTSOCKET sock, const output_target_t *target, cons
                      sizeof opt_error) != 0) {
         return refuse_option(opt_error, err, err_sz);
     }
-    if (apply_srt_opts(sock, target->out_query, opt_error, sizeof opt_error) != 0) {
+    if (apply_srt_opts(sock, &target->srt, opt_error, sizeof opt_error) != 0) {
         return refuse_option(opt_error, err, err_sz);
     }
 

@@ -47,13 +47,27 @@ static int is_one_of(const char *text, const char *const *allowed) {
     return 0;
 }
 
-/* The two-URI form takes SRT options straight from the query strings, so they are checked
- * here like the config file's keys, before libsrt sees them. */
-static int check_uri_options(const char *query, const char *which, char *err, size_t err_sz) {
+static opt_int_t number(int value) {
+    return (opt_int_t){.given = 1, .value = value};
+}
+
+/* passphrase was checked: it fits. */
+static void give_passphrase(srt_settings_t *s, const char *passphrase) {
+    s->passphrase_given = 1;
+    memcpy(s->passphrase, passphrase, strnlen(passphrase, sizeof s->passphrase - 1));
+}
+
+/* The two-URI form takes SRT options from the query strings, so they are checked here like
+ * the config file's keys. */
+static int read_uri_options(const char *query, const char *which, srt_settings_t *s, char *err,
+                            size_t err_sz) {
     static const char *const on_off[] = {"0", "1", NULL};
     static const char *const key_lengths[] = {"0", "16", "24", "32", NULL};
     static const char *const transtypes[] = {"live", "file", NULL};
-    static const char *const latencies[] = {"latency", "rcvlatency"};
+    const struct {
+        const char *name;
+        opt_int_t *out;
+    } latencies[] = {{"latency", &s->latency_ms}, {"rcvlatency", &s->rcvlatency_ms}};
     char val[512];
     char reason[256];
 
@@ -70,38 +84,47 @@ static int check_uri_options(const char *query, const char *which, char *err, si
         return fail(err, err_sz, "Bad %s URI: an option must not contain %%00", which);
     }
     for (size_t i = 0; i < sizeof latencies / sizeof latencies[0]; ++i) {
-        /* the SRT handshake carries it in 16 bits */
-        if (get_param(query, latencies[i], val, sizeof val) &&
-            parse_number(val, strlen(val), 65535) < 0) {
+        if (!get_param(query, latencies[i].name, val, sizeof val)) continue;
+        int ms = parse_number(val, strlen(val), 65535); /* the SRT handshake carries 16 bits */
+        if (ms < 0) {
             return fail(err, err_sz,
                         "Bad %s URI: \"%s\" must be a whole number of milliseconds, 0 to 65535",
-                        which, latencies[i]);
+                        which, latencies[i].name);
         }
+        *latencies[i].out = number(ms);
     }
-    if (get_param(query, "groupconnect", val, sizeof val) && !is_one_of(val, on_off)) {
-        return fail(err, err_sz, "Bad %s URI: \"groupconnect\" must be 0 or 1", which);
+    if (get_param(query, "groupconnect", val, sizeof val)) {
+        if (!is_one_of(val, on_off))
+            return fail(err, err_sz, "Bad %s URI: \"groupconnect\" must be 0 or 1", which);
+        s->groupconnect = number(val[0] == '1');
     }
-    if (get_param(query, "pbkeylen", val, sizeof val) && !is_one_of(val, key_lengths)) {
-        return fail(err, err_sz, "Bad %s URI: \"pbkeylen\" must be 0, 16, 24 or 32", which);
+    if (get_param(query, "pbkeylen", val, sizeof val)) {
+        if (!is_one_of(val, key_lengths))
+            return fail(err, err_sz, "Bad %s URI: \"pbkeylen\" must be 0, 16, 24 or 32", which);
+        s->pbkeylen = number(parse_number(val, strlen(val), 32));
     }
-    if (get_param(query, "transtype", val, sizeof val) && !is_one_of(val, transtypes)) {
-        return fail(err, err_sz, "Bad %s URI: \"transtype\" must be live or file", which);
+    if (get_param(query, "transtype", val, sizeof val)) {
+        if (!is_one_of(val, transtypes))
+            return fail(err, err_sz, "Bad %s URI: \"transtype\" must be live or file", which);
+        s->transtype = val[0] == 'l' ? TRANSTYPE_LIVE : TRANSTYPE_FILE;
     }
-    if (get_param(query, "passphrase", val, sizeof val) &&
-        check_passphrase("passphrase", val, reason, sizeof reason) != 0) {
-        return fail(err, err_sz, "Bad %s URI: %s", which, reason);
+    if (get_param(query, "passphrase", val, sizeof val)) {
+        if (check_passphrase("passphrase", val, reason, sizeof reason) != 0)
+            return fail(err, err_sz, "Bad %s URI: %s", which, reason);
+        give_passphrase(s, val);
     }
+    get_param(query, "streamid", s->default_streamid, sizeof s->default_streamid);
     return 0;
 }
 
-/* Splits one of the two URIs ("input" or "output") and checks its options. */
-static int split_srt_uri(const char *uri, const char *which, char *host, size_t host_sz, int *port,
-                         char *query, size_t query_sz, char *err, size_t err_sz) {
-    char scheme[8];
-    int rc = parse_uri(uri, scheme, sizeof scheme, host, host_sz, port, query, query_sz);
+/* Splits one of the two URIs ("input" or "output") and reads its options. */
+static int read_srt_uri(const char *uri, const char *which, char *host, size_t host_sz, int *port,
+                        srt_settings_t *s, char *err, size_t err_sz) {
+    char scheme[8], query[1024];
+    int rc = parse_uri(uri, scheme, sizeof scheme, host, host_sz, port, query, sizeof query);
     if (rc == -2) {
         return fail(err, err_sz, "Bad %s URI: its options are longer than %zu bytes", which,
-                    query_sz - 1);
+                    sizeof query - 1);
     }
     if (rc != 0) {
         /* Not shown, not even redacted: where a passphrase ends in it is a guess. */
@@ -110,24 +133,49 @@ static int split_srt_uri(const char *uri, const char *which, char *host, size_t 
     if (strcmp(scheme, "srt") != 0) {
         return fail(err, err_sz, "%s URI must use srt://", which[0] == 'i' ? "Input" : "Output");
     }
-    return check_uri_options(query, which, err, err_sz);
+    return read_uri_options(query, which, s, err, err_sz);
 }
 
-/* The SRT URIs of a config file: the listener's and the downstream's, "" when the relay
- * serves readers. */
-static int uris_from_config_file(const char *path, char *in_uri, size_t in_sz, char *out_uri,
-                                 size_t out_sz, relay_options_t *opts, char *err, size_t err_sz) {
+static int read_uris(const char *in_uri, const char *out_uri, relay_options_t *opts, char *err,
+                     size_t err_sz) {
+    /* A URI can carry a passphrase, so only a redacted copy is ever written down. */
+    redact_srt_uri(out_uri, opts->out_uri_redacted, sizeof opts->out_uri_redacted);
+    if (read_srt_uri(in_uri, "input", opts->in_host, sizeof opts->in_host, &opts->in_port,
+                     &opts->in_srt, err, err_sz) != 0)
+        return -1;
+    return read_srt_uri(out_uri, "output", opts->out_host, sizeof opts->out_host, &opts->out_port,
+                        &opts->out_srt, err, err_sz);
+}
+
+/* What a config file gives both sides; the passphrase was checked with the file. */
+static void config_settings(srt_settings_t *s, int latency_ms, const char *passphrase) {
+    s->transtype = TRANSTYPE_LIVE;
+    s->latency_ms = number(latency_ms);
+    if (!passphrase[0]) return;
+    give_passphrase(s, passphrase);
+    s->pbkeylen = number(16);
+}
+
+static int read_config_file(const char *path, relay_options_t *opts, char *err, size_t err_sz) {
     file_config_t cfg;
     char reason[256];
     if (load_config_file(path, &cfg, reason, sizeof reason) < 0) {
         return fail(err, err_sz, "Bad config file %s: %s", path, reason);
     }
+    snprintf(opts->in_host, sizeof opts->in_host, "%s", cfg.input_host);
+    opts->in_port = cfg.input_port;
+    config_settings(&opts->in_srt, 240, cfg.passphrase);
+    opts->in_srt.groupconnect = number(1);
     opts->reader_port = cfg.reader_port;
-    out_uri[0] = '\0';
-    if (build_srt_uri(in_uri, in_sz, cfg.input_host, cfg.input_port, cfg.passphrase, 1) != 0 ||
-        (!cfg.reader_port && build_srt_uri(out_uri, out_sz, cfg.output_host, cfg.output_port,
-                                           cfg.output_passphrase, 0) != 0)) {
-        return fail(err, err_sz, "Bad config file %s: failed to build SRT URI", path);
+    if (!cfg.reader_port) {
+        snprintf(opts->out_host, sizeof opts->out_host, "%s", cfg.output_host);
+        opts->out_port = cfg.output_port;
+        config_settings(&opts->out_srt, 200, cfg.output_passphrase);
+        /* Written like the URI that would ask for the same. */
+        snprintf(opts->out_uri_redacted, sizeof opts->out_uri_redacted,
+                 "srt://%s:%d?mode=caller&transtype=live&latency=%d%s", opts->out_host,
+                 opts->out_port, opts->out_srt.latency_ms.value,
+                 opts->out_srt.passphrase_given ? "&passphrase=<redacted>&pbkeylen=16" : "");
     }
     if (cfg.publish_hook[0] &&
         parse_http_url(cfg.publish_hook, opts->hook_host, sizeof opts->hook_host, &opts->hook_port,
@@ -153,28 +201,14 @@ int parse_relay_options(int argc, char *argv[], const char *status_port_env, rel
     memset(opts, 0, sizeof *opts);
     opts->status_port = RELAY_DEFAULT_STATUS_PORT;
 
-    char in_uri[2048], out_uri[2048];
-    if (argc == 2) {
-        if (uris_from_config_file(argv[1], in_uri, sizeof in_uri, out_uri, sizeof out_uri, opts,
-                                  err, err_sz) != 0)
-            return -1;
-    } else if (argc == 3) {
-        snprintf(in_uri, sizeof in_uri, "%s", argv[1]);
-        snprintf(out_uri, sizeof out_uri, "%s", argv[2]);
-    } else {
-        return fail(err, err_sz, "expected a config file or an input and an output URI");
-    }
-
-    /* A URI can carry a passphrase, so only a redacted copy is ever written down. */
-    redact_srt_uri(out_uri, opts->out_uri_redacted, sizeof opts->out_uri_redacted);
-
-    if (split_srt_uri(in_uri, "input", opts->in_host, sizeof opts->in_host, &opts->in_port,
-                      opts->in_query, sizeof opts->in_query, err, err_sz) != 0)
-        return -1;
-    if (!opts->reader_port &&
-        split_srt_uri(out_uri, "output", opts->out_host, sizeof opts->out_host, &opts->out_port,
-                      opts->out_query, sizeof opts->out_query, err, err_sz) != 0)
-        return -1;
+    int rc;
+    if (argc == 2)
+        rc = read_config_file(argv[1], opts, err, err_sz);
+    else if (argc == 3)
+        rc = read_uris(argv[1], argv[2], opts, err, err_sz);
+    else
+        rc = fail(err, err_sz, "expected a config file or an input and an output URI");
+    if (rc != 0) return -1;
 
     if (status_port_env && status_port_env[0]) {
         if (parse_port(status_port_env, &opts->status_port) == 0) opts->status_port_env_ignored = 1;

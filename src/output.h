@@ -7,10 +7,11 @@
 #include <srt/srt.h>
 
 #include "backoff.h"
+#include "srt_settings.h"
 
 /* Where every session forwards to: the downstream SRT server. */
 typedef struct output_target {
-    char out_query[1024]; /* SRT options (and optional streamid) from the output URI */
+    srt_settings_t srt;
     struct sockaddr_storage out_addr;
     socklen_t out_addrlen;
 } output_target_t;

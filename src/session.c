@@ -14,7 +14,6 @@
 #include "publish_hook.h"
 #include "readers.h"
 #include "relay_common.h"
-#include "relay_config.h"
 #include "runtime.h"
 #include "srt_input.h"
 #include "srt_output.h"
@@ -166,13 +165,8 @@ static void *session_main(void *arg) {
     long long started_at_ms = now_ms();
 
     /* A publisher that sets no streamid gets the one in the downstream URI. */
-    char default_streamid[1024] = "";
-    if (s.target &&
-        !get_param(s.target->out_query, "streamid", default_streamid, sizeof default_streamid)) {
-        default_streamid[0] = '\0';
-    }
     input_open(&s.input, &srt_input_transport, conn, s.slot, s.peer_ip, s.peer_port,
-               default_streamid);
+               s.target ? s.target->srt.default_streamid : "");
 
     if (admit(&s, hook)) {
         set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);

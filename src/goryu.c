@@ -74,7 +74,7 @@ static const char *RELAY_VERSION_STRING = RELAY_VERSION;
 
 /* Creates, configures, binds and starts listening on the encoder-facing socket.
  * Returns SRT_INVALID_SOCK after logging why. */
-static SRTSOCKET open_listener(const char *host, int port, const char *query) {
+static SRTSOCKET open_listener(const char *host, int port, const srt_settings_t *settings) {
     SRTSOCKET srv = srt_create_socket();
     if (srv == SRT_INVALID_SOCK) {
         set_last_errorf("srt_create_socket: %s", srt_getlasterror_str());
@@ -83,7 +83,7 @@ static SRTSOCKET open_listener(const char *host, int port, const char *query) {
     }
 
     char opt_error[256];
-    if (apply_srt_opts(srv, query, opt_error, sizeof opt_error) != 0) {
+    if (apply_srt_opts(srv, settings, opt_error, sizeof opt_error) != 0) {
         set_last_errorf("input socket: %s", opt_error);
         relay_logf("input socket: %s\n", opt_error);
         srt_close(srv);
@@ -246,7 +246,7 @@ int main(int argc, char *argv[]) {
     int serving = opts.reader_port != 0;
     output_target_t target;
     memset(&target, 0, sizeof target);
-    snprintf(target.out_query, sizeof target.out_query, "%s", opts.out_query);
+    target.srt = opts.out_srt;
     if (!serving && resolve_output_addr(opts.out_host, opts.out_port, &target.out_addr,
                                         &target.out_addrlen) < 0) {
         return 1;
@@ -283,7 +283,7 @@ int main(int argc, char *argv[]) {
      * host it runs on. */
     log_install_srt_cap();
 
-    SRTSOCKET srv = open_listener(opts.in_host, opts.in_port, opts.in_query);
+    SRTSOCKET srv = open_listener(opts.in_host, opts.in_port, &opts.in_srt);
     if (srv == SRT_INVALID_SOCK) {
         srt_cleanup();
         return 1;
