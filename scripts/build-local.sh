@@ -14,11 +14,7 @@ BUILD_TAG="goryu-dev:build-$$"
 CONTAINER_NAME="goryu-dev-$$"
 OUT_BIN="${GORYU_PATH:-$REPO_DIR/objs/goryu}"
 OUT_LIB_DIR="${GORYU_LIB_DIR:-$REPO_DIR/objs/lib}"
-SOURCE_SHA="$(find "$REPO_DIR/src" -type f \( -name '*.c' -o -name '*.h' \) -print0 \
-    | sort -z \
-    | xargs -0 sha256sum \
-    | sha256sum \
-    | awk '{print $1}')"
+SOURCE_SHA="$(bash "$REPO_DIR/scripts/source-sha.sh" src)"
 VERSION_FILE="$REPO_DIR/VERSION"
 
 if [[ ! -f "$VERSION_FILE" ]]; then
@@ -72,5 +68,7 @@ install -d -m 755 "$OUT_LIB_DIR"
 if [[ -d "$STAGE/lib" ]]; then
     install -m 755 "$STAGE"/lib/* "$OUT_LIB_DIR"/
 fi
+
+echo "$SOURCE_SHA" >"$OUT_BIN.sha" # scripts/test-e2e.sh warns when src/ has changed since
 
 echo "Built relay: $OUT_BIN"

@@ -137,12 +137,14 @@ Run all three for a code change. A change to how packets reach readers also need
   handling still needs a test on real links, and you should say so if you could not.
 - Reproduce a bug on both kinds of input. The first bonded-takeover test failed
   while the plain one passed, which is how a long-standing bug was found.
+- Account for every failed check in a red CI run by name, on `master` too, and tell the user. A
+  later green run explains none of them.
 
 ## Pre-commit checks
 
 Before committing, review the complete diff for bugs, regressions, unsafe
 assumptions and unintended changes. Run `bash scripts/format.sh` for any change to
-`src/` or `tests/`, and the three test layers for every code change. A documentation-only change needs
+`src/` or `tests/`, `bash scripts/check-secrets.sh` always, and the three test layers for every code change. A documentation-only change needs
 no build; check by eye that relative links and anchors resolve.
 
 Committing, pushing a branch and opening a PR are fine as part of the task. A
