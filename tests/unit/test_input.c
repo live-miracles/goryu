@@ -71,10 +71,9 @@ static const relay_stream_state_t *snapshot(int slot) {
 static input_t g_in;
 static int g_slot;
 
-/* An accepted connection whose publisher set `conn_streamid` (none when empty), opened
- * with `default_streamid` as the fallback. The session holds the stream it ends up
- * with, as session.c does. */
-static void start(const char *conn_streamid, int bonded, const char *default_streamid) {
+/* An accepted connection whose publisher set `conn_streamid` (none when empty). The
+ * session holds its stream, as session.c does. */
+static void start(const char *conn_streamid, int bonded) {
     tracker_init();
     for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
         stream_state_end(i);
@@ -92,7 +91,7 @@ static void start(const char *conn_streamid, int bonded, const char *default_str
 
     g_slot = tracker_register(10);
     CHECK(g_slot >= 0);
-    input_open(&g_in, &g_fake, 10, g_slot, "10.0.1.20", 40000, default_streamid);
+    input_open(&g_in, &g_fake, 10, g_slot, "10.0.1.20", 40000);
     CHECK(tracker_acquire_stream(g_slot, g_in.streamid) == 0);
 }
 
@@ -103,7 +102,7 @@ static void finish(void) {
 /* ---- opening ---- */
 
 static void test_open_takes_the_streamid_from_the_connection(void) {
-    start("camera1/main", 0, "from/uri");
+    start("camera1/main", 0);
     CHECK_STR(g_in.streamid, "camera1/main");
     CHECK(!g_in.bonded);
     CHECK(g_timeout_asked_ms == INPUT_RECV_TIMEOUT_MS);
@@ -112,22 +111,14 @@ static void test_open_takes_the_streamid_from_the_connection(void) {
 }
 
 static void test_open_reports_a_bonded_group(void) {
-    start("camera1/main", 1, "");
+    start("camera1/main", 1);
     CHECK(g_in.bonded);
     CHECK(logged("Accepted bonded SRT source peer=10.0.1.20:40000 streamid=camera1/main") == 1);
     finish();
 }
 
-/* A publisher that sets no streamid gets the one in the downstream URI. */
-static void test_open_falls_back_to_the_default_streamid(void) {
-    start("", 0, "from/uri");
-    CHECK_STR(g_in.streamid, "from/uri");
-    CHECK(logged("streamid=from/uri") == 1);
-    finish();
-}
-
 static void test_open_without_any_streamid_has_no_stream(void) {
-    start("", 0, "");
+    start("", 0);
     CHECK_STR(g_in.streamid, "");
     CHECK(logged("streamid=(empty)") == 1);
     CHECK(snapshot(g_slot)->streamid[0] == '\0');
@@ -137,13 +128,13 @@ static void test_open_without_any_streamid_has_no_stream(void) {
 /* A refused receive timeout is logged and the input carries on: the session still
  * forwards, it only notices a closed connection later. */
 static void test_a_refused_receive_timeout_is_logged_and_tolerated(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     finish();
 
     g_log_count = 0;
     snprintf(g_timeout_error, sizeof g_timeout_error, "fake timeout refused");
     g_slot = tracker_register(10);
-    input_open(&g_in, &g_fake, 10, g_slot, "10.0.1.20", 40000, "");
+    input_open(&g_in, &g_fake, 10, g_slot, "10.0.1.20", 40000);
     CHECK(logged("SRTO_RCVTIMEO rejected for peer=10.0.1.20:40000: fake timeout refused") == 1);
     CHECK(logged("Accepted plain SRT source") == 1);
     char buf[16];
@@ -156,7 +147,7 @@ static void test_a_refused_receive_timeout_is_logged_and_tolerated(void) {
 /* ---- receiving ---- */
 
 static void test_data_is_returned_with_its_length(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     char buf[32];
     int len = 0;
     g_recv_result = INPUT_DATA;
@@ -170,7 +161,7 @@ static void test_data_is_returned_with_its_length(void) {
 /* Nothing arrived within the timeout, and a lost connection: neither is an error, so
  * neither is logged or recorded. */
 static void test_idle_and_closed_are_not_errors(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     char buf[32];
     int len = 0;
     g_recv_result = INPUT_IDLE;
@@ -186,7 +177,7 @@ static void test_idle_and_closed_are_not_errors(void) {
 /* A failure is told in the log, the process lastError and the stream's lastError, with
  * the transport's name for the call and its reason. */
 static void test_a_failed_receive_is_recorded_everywhere(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     char buf[32];
     int len = 0;
     g_recv_result = INPUT_FAILED;
@@ -201,7 +192,7 @@ static void test_a_failed_receive_is_recorded_everywhere(void) {
 }
 
 static void test_a_failure_without_a_stream_still_reaches_the_log_and_process_error(void) {
-    start("", 0, "");
+    start("", 0);
     char buf[32];
     int len = 0;
     g_recv_result = INPUT_FAILED;
@@ -214,7 +205,7 @@ static void test_a_failure_without_a_stream_still_reaches_the_log_and_process_er
 }
 
 static void test_connected_asks_the_transport(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     CHECK(input_connected(&g_in));
     g_is_connected = 0;
     CHECK(!input_connected(&g_in));
@@ -253,7 +244,7 @@ static input_result_t one_packet(void) {
 /* A caller that connects and sends nothing is closed at the limit, not before, and the
  * close is not an error: the session's close line says why. */
 static void test_a_publisher_that_sends_nothing_is_closed_at_the_limit(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     CHECK(idle_for(0) == INPUT_IDLE); /* the first receive starts the count */
     CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1) == INPUT_IDLE);
     CHECK(idle_for(1) == INPUT_SILENT);
@@ -264,7 +255,7 @@ static void test_a_publisher_that_sends_nothing_is_closed_at_the_limit(void) {
 
 /* Every packet starts the count again, so a stream that flows is never closed. */
 static void test_each_packet_restarts_the_silence_count(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     CHECK(idle_for(0) == INPUT_IDLE);
     for (int i = 0; i < 5; ++i) {
         CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1000) == INPUT_IDLE);
@@ -278,7 +269,7 @@ static void test_each_packet_restarts_the_silence_count(void) {
 /* The count starts at the first receive, so the time a session spends claiming its
  * streamid (up to 5 s behind a duplicate) or connecting the downstream is not counted. */
 static void test_the_silence_count_starts_at_the_first_receive(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     g_now += 8000; /* the claim and the first connect */
     CHECK(idle_for(0) == INPUT_IDLE);
     CHECK(idle_for(INPUT_SILENCE_TIMEOUT_MS - 1) == INPUT_IDLE);
@@ -288,7 +279,7 @@ static void test_the_silence_count_starts_at_the_first_receive(void) {
 
 /* A lost connection or a failure is still reported as such after a long silence. */
 static void test_closed_and_failed_are_not_turned_into_silence(void) {
-    start("camera1/main", 0, "");
+    start("camera1/main", 0);
     char buf[32];
     int len = 0;
     CHECK(idle_for(0) == INPUT_IDLE);
@@ -305,7 +296,6 @@ int main(void) {
     g_snap = calloc(MAX_ACTIVE_SESSIONS, sizeof *g_snap);
     test_open_takes_the_streamid_from_the_connection();
     test_open_reports_a_bonded_group();
-    test_open_falls_back_to_the_default_streamid();
     test_open_without_any_streamid_has_no_stream();
     test_a_refused_receive_timeout_is_logged_and_tolerated();
     test_data_is_returned_with_its_length();

@@ -9,7 +9,7 @@
 #include "stream_state.h"
 
 void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn, int slot,
-                const char *peer_ip, int peer_port, const char *default_streamid) {
+                const char *peer_ip, int peer_port) {
     memset(in, 0, sizeof *in);
     in->transport = transport;
     in->conn = conn;
@@ -21,8 +21,7 @@ void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn,
     memset(&info, 0, sizeof info);
     transport->open(conn, INPUT_RECV_TIMEOUT_MS, &info);
     in->bonded = info.bonded;
-    snprintf(in->streamid, sizeof in->streamid, "%s",
-             info.streamid[0] ? info.streamid : (default_streamid ? default_streamid : ""));
+    snprintf(in->streamid, sizeof in->streamid, "%s", info.streamid);
 
     if (info.timeout_error[0]) {
         relay_logf("SRTO_RCVTIMEO rejected for peer=%s:%d: %s\n", in->peer_ip, in->peer_port,
