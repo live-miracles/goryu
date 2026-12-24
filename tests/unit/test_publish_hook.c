@@ -2,6 +2,7 @@
  * request it gets, what each reply comes to, and the one deadline over everything. */
 
 #include "../../src/log.h"
+#include "../../src/log_limit.h"
 #include "../../src/publish_hook.h"
 #include "../../src/runtime.h"
 #include "test.h"
@@ -359,13 +360,13 @@ static void test_refusals_are_rate_limited_and_counted(void) {
     CHECK(strstr(g_log, "sekret") == NULL && strstr(g_log, "/publish") == NULL);
 
     g_log[0] = '\0';
-    publish_hook_log_tick(); /* the window is still open */
+    log_limit_tick(); /* the window is still open */
     CHECK_STR(g_log, "");
     g_clock_skew_ms += PUBLISH_HOOK_LOG_WINDOW_MS;
-    publish_hook_log_tick();
+    log_limit_tick();
     CHECK_STR(g_log, "Publisher refused: 5 more suppressed in the last 30 s (rate limit)\n");
     g_log[0] = '\0';
-    publish_hook_log_tick();
+    log_limit_tick();
     CHECK_STR(g_log, "");
 }
 
@@ -422,7 +423,7 @@ static void test_failures_before_a_reconnect_have_their_own_limit(void) {
     close(listen_on_loopback(1, &port));
     publish_hook_t hook = hook_at(port);
     g_clock_skew_ms += PUBLISH_HOOK_LOG_WINDOW_MS; /* a fresh window */
-    publish_hook_log_tick();
+    log_limit_tick();
     g_log[0] = '\0';
     for (int i = 0; i < PUBLISH_HOOK_LOG_MAX_PER_WINDOW + 3; ++i)
         CHECK(publish_hook_allows_reconnect(&hook, "", "10.0.1.20", 5000) == 1);
@@ -439,7 +440,7 @@ static void test_failures_before_a_reconnect_have_their_own_limit(void) {
 
     g_log[0] = '\0';
     g_clock_skew_ms += PUBLISH_HOOK_LOG_WINDOW_MS;
-    publish_hook_log_tick();
+    log_limit_tick();
     CHECK_STR(g_log, "Publish hook failed: 3 more suppressed in the last 30 s (rate limit)\n");
 }
 

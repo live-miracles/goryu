@@ -7,9 +7,9 @@
  * holds. A session owns a slot from tracker_register() until tracker_release(), and
  * the same slot indexes its telemetry in the stream state.
  *
- * Sockets are closed by whoever "takes" them: tracker_take_* returns the socket
- * only if it is still the tracked one and clears it, so exactly one thread calls
- * srt_close on it.
+ * The tracker closes the sockets it tracks: whoever asks, it stops tracking the socket
+ * first and closes it only if it was still tracked, so each is closed exactly once
+ * (ADR 0011). Nothing else calls srt_close on one.
  *
  * The tracker alone decides who holds a streamid, under its one lock, and tells the
  * stream state when a stream begins and ends. It takes the stream state's lock while
@@ -38,10 +38,8 @@ void tracker_release(int slot, SRTSOCKET input);
 
 void tracker_set_output_socket(int slot, SRTSOCKET sock);
 
-/* Return `expected` (and stop tracking it) if it is still the slot's socket,
- * otherwise SRT_INVALID_SOCK. The caller closes what it gets. */
-SRTSOCKET tracker_take_input(int slot, SRTSOCKET expected);
-SRTSOCKET tracker_take_output(int slot, SRTSOCKET expected);
+/* Closes the slot's output socket, unless a takeover or shutdown already has. */
+void tracker_close_output(int slot, SRTSOCKET sock);
 
 /* True while the slot is in use and holds these sockets (SRT_INVALID_SOCK
  * means "don't care" for that side). */

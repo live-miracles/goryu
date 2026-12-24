@@ -75,77 +75,82 @@ static const char *input_end_reason(input_result_t got) {
                                  : "input_disconnected";
 }
 
-/* Passes the stream on to the downstream until the session has to end; returns why. */
-static const char *forward_stream(session_t *s, const publish_hook_t *hook) {
-    const char *close_reason = "input_disconnected";
-    const output_permission_t permission = {.may_reconnect = hook_may_reconnect, .ctx = hook};
-    output_init(&s->output, &srt_output_transport, s->target, hook->enabled ? &permission : NULL,
-                s->slot, s->input.streamid, s->peer_ip, s->peer_port);
-    output_service(&s->output);
+static void sample_counters(const session_t *s, int force) {
+    SRTSOCKET out = s->target ? output_socket(&s->output) : SRT_INVALID_SOCK;
+    update_stream_srt_counters(s->slot, s->input.conn, out, force);
+}
 
+/* Passes one packet on to whoever this session sends to. Returns whether it was taken: a
+ * downstream that is down or failing loses it. */
+static int pass_on(session_t *s, reader_feed_t *feed, const char *buf, int len) {
+    if (!s->target) {
+        readers_feed_send(feed, buf, len);
+        return 1;
+    }
+    if (output_send(&s->output, buf, len) != OUTPUT_SENT) return 0;
+    record_stream_forward_progress(s->slot, len);
+    return 1;
+}
+
+/* Receives the stream and passes it on, to the downstream or to the readers, until the
+ * session has to end; returns why. The session holds the streamid from before the first
+ * receive to after the last send, so readers get every packet and no other session's. */
+static const char *run_stream(session_t *s, const publish_hook_t *hook) {
+    const output_permission_t permission = {.may_reconnect = hook_may_reconnect, .ctx = hook};
+    reader_feed_t feed;
+    if (s->target) {
+        output_init(&s->output, &srt_output_transport, s->target,
+                    hook->enabled ? &permission : NULL, s->slot, s->input.streamid, s->peer_ip,
+                    s->peer_port);
+    } else {
+        readers_feed_begin(&feed, s->slot, s->input.streamid);
+    }
+
+    const char *close_reason = "input_disconnected";
     char buf[CHUNK];
     while (relay_running() && input_connected(&s->input)) {
-        if (output_service(&s->output) == OUTPUT_REFUSED) {
+        if (s->target && output_service(&s->output) == OUTPUT_REFUSED) {
             close_reason = "hook_refused";
             break;
         }
-
-        int len = 0;
-        input_result_t got = input_recv(&s->input, buf, CHUNK, &len);
-        if (got == INPUT_IDLE) {
-            /* Go round again so the loop conditions are re-checked. */
-            update_stream_srt_counters(s->slot, s->input.conn, output_socket(&s->output), 0);
-            continue;
-        }
-        if (got != INPUT_DATA) {
-            close_reason = input_end_reason(got);
-            break;
-        }
-        record_stream_input_progress(s->slot);
-        update_stream_srt_counters(s->slot, s->input.conn, output_socket(&s->output), 0);
-
-        if (output_send(&s->output, buf, len) == OUTPUT_SENT) {
-            record_stream_forward_progress(s->slot, len);
-            s->bytes += len;
-            s->packets++;
-        }
-    }
-
-    update_stream_srt_counters(s->slot, s->input.conn, output_socket(&s->output), 1);
-    output_close(&s->output);
-    return close_reason;
-}
-
-/* The same for the readers of the stream. The session holds the streamid from before the
- * first receive to after the last send, so its readers get every packet and no other
- * session's. */
-static const char *serve_stream(session_t *s) {
-    const char *close_reason = "input_disconnected";
-    reader_feed_t feed;
-    readers_feed_begin(&feed, s->slot, s->input.streamid);
-
-    char buf[CHUNK];
-    while (relay_running() && input_connected(&s->input)) {
         int len = 0;
         input_result_t got = input_recv(&s->input, buf, CHUNK, &len);
         if (got != INPUT_DATA && got != INPUT_IDLE) {
             close_reason = input_end_reason(got);
             break;
         }
-        if (got == INPUT_DATA) {
-            record_stream_input_progress(s->slot);
-            readers_feed_send(&feed, buf, len);
+        if (got == INPUT_DATA) record_stream_input_progress(s->slot);
+        sample_counters(s, 0);
+        if (got == INPUT_DATA && pass_on(s, &feed, buf, len)) {
             s->bytes += len;
             s->packets++;
         }
-        update_stream_srt_counters(s->slot, s->input.conn, SRT_INVALID_SOCK, 0);
     }
 
-    readers_feed_end(&feed);
+    sample_counters(s, 1); /* logs the legs that left since the last sample */
+    if (s->target) {
+        output_close(&s->output);
+    } else {
+        readers_feed_end(&feed);
+    }
     return close_reason;
 }
 
 /* ---- the session ---- */
+
+/* Whether the publisher may hold its streamid, and now does. If not, why is logged. */
+static int admit(session_t *s, const publish_hook_t *hook) {
+    /* With no downstream URI to name it, no reader could ask for this stream. */
+    if (!s->target && !s->input.streamid[0]) {
+        relay_logf("Publisher refused peer=%s:%d reason=no_streamid\n", s->peer_ip, s->peer_port);
+        return 0;
+    }
+    /* Before the claim, so a refused publisher neither waits as a duplicate nor takes over
+     * a stale stream. */
+    if (!publish_hook_admits(hook, s->input.streamid, s->peer_ip, s->peer_port)) return 0;
+    if (hook->enabled && gone_while_asking(s)) return 0;
+    return tracker_acquire_stream(s->slot, s->input.streamid) == 0;
+}
 
 static void *session_main(void *arg) {
     session_args_t *args = arg;
@@ -169,35 +174,16 @@ static void *session_main(void *arg) {
     input_open(&s.input, &srt_input_transport, conn, s.slot, s.peer_ip, s.peer_port,
                default_streamid);
 
-    /* With no downstream URI to name it, no reader could ask for this stream. */
-    if (!s.target && !s.input.streamid[0]) {
-        relay_logf("Publisher refused peer=%s:%d reason=no_streamid\n", s.peer_ip, s.peer_port);
-        tracker_release(s.slot, conn);
-        return NULL;
+    if (admit(&s, hook)) {
+        set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);
+        const char *close_reason = run_stream(&s, hook);
+        if (!relay_running()) close_reason = "shutdown";
+        const char *did = s.target ? "forwarded" : "received";
+        relay_logf("Connection closed peer=%s:%d streamid=%s reason=%s duration_ms=%lld "
+                   "bytes_%s=%lld packets_%s=%lld\n",
+                   s.peer_ip, s.peer_port, streamid_or_empty(s.input.streamid), close_reason,
+                   now_ms() - started_at_ms, did, s.bytes, did, s.packets);
     }
-
-    /* Before the claim, so a refused publisher neither waits as a duplicate nor takes over
-     * a stale stream. */
-    if (!publish_hook_admits(hook, s.input.streamid, s.peer_ip, s.peer_port) ||
-        (hook->enabled && gone_while_asking(&s))) {
-        tracker_release(s.slot, conn);
-        return NULL;
-    }
-
-    if (tracker_acquire_stream(s.slot, s.input.streamid) != 0) {
-        tracker_release(s.slot, conn);
-        return NULL;
-    }
-
-    set_stream_input_info(s.slot, s.input.bonded, s.peer_ip, s.peer_port);
-    const char *close_reason = s.target ? forward_stream(&s, hook) : serve_stream(&s);
-    if (!relay_running()) close_reason = "shutdown";
-    const char *did = s.target ? "forwarded" : "received";
-    relay_logf("Connection closed peer=%s:%d streamid=%s reason=%s duration_ms=%lld "
-               "bytes_%s=%lld packets_%s=%lld\n",
-               s.peer_ip, s.peer_port, streamid_or_empty(s.input.streamid), close_reason,
-               now_ms() - started_at_ms, did, s.bytes, did, s.packets);
-
     tracker_release(s.slot, conn);
     return NULL;
 }

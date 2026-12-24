@@ -66,7 +66,7 @@ Log lines the relay writes (`key=value`, local time of the host):
 `Accepted plain SRT source` / bonded accept, `Output publish retry ... failures=N
 retry_ms=N`, `srt_connect failed ... error=...`, `Duplicate publisher rejected` /
 `takeover`, `Connection closed ... reason=... duration_ms=... bytes_forwarded=...` (`bytes_received` in serve mode),
-and `N more log line(s) suppressed` when the libsrt log cap trimmed output.
+and `<kind>: N more suppressed in the last <n> s (rate limit)` when a limit trimmed lines (`srt` is the libsrt log cap).
 
 | Symptom | Look at |
 |---|---|

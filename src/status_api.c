@@ -13,7 +13,7 @@
 #include <srt/srt.h>
 
 #include "log.h"
-#include "ratelimit.h"
+#include "log_limit.h"
 #include "readers.h"
 #include "relay_common.h"
 #include "runtime.h"
@@ -32,6 +32,9 @@
  * one every STATUS_CLIENT_TIMEOUT_S, for as long as it runs. */
 #define STATUS_LOG_MAX_PER_WINDOW 3
 #define STATUS_LOG_WINDOW_MS 60000
+
+static log_limit_t g_client_log =
+    LOG_LIMIT("Status client", STATUS_LOG_MAX_PER_WINDOW, STATUS_LOG_WINDOW_MS);
 
 static int g_status_port = 8081;
 static long long g_started_at_ms = 0;
@@ -92,7 +95,7 @@ static void *status_http_main(void *arg) {
     int srv = socket(AF_INET, SOCK_STREAM, 0);
     if (srv < 0) {
         set_last_errorf("status socket(): %s", strerror(errno));
-        perror("status socket");
+        relay_logf("status socket(): %s\n", strerror(errno));
         return NULL;
     }
 
@@ -120,7 +123,6 @@ static void *status_http_main(void *arg) {
 
     relay_logf("Status HTTP listening on 127.0.0.1:%d\n", g_status_port);
 
-    rate_window_t client_log = {0}; /* only this thread uses it */
     while (relay_running()) {
         fd_set rfds;
         FD_ZERO(&rfds);
@@ -130,12 +132,6 @@ static void *status_http_main(void *arg) {
         tv.tv_usec = 0;
         int ready = select(srv + 1, &rfds, NULL, NULL, &tv);
 
-        long long suppressed =
-            rate_window_take_suppressed(&client_log, now_ms(), STATUS_LOG_WINDOW_MS);
-        if (suppressed > 0) {
-            relay_logf("Status client problems suppressed count=%lld in the last %d s\n",
-                       suppressed, STATUS_LOG_WINDOW_MS / 1000);
-        }
         if (ready <= 0) continue;
 
         int client = accept(srv, NULL, NULL);
@@ -152,8 +148,7 @@ static void *status_http_main(void *arg) {
         } else if (req_len > 0 && write_status_response(client) != 0) {
             problem = "did not read the response";
         } /* req_len == 0: the client closed without a request (a port probe); nothing to say */
-        if (problem && rate_window_allow(&client_log, now_ms(), STATUS_LOG_MAX_PER_WINDOW,
-                                         STATUS_LOG_WINDOW_MS)) {
+        if (problem && log_limit_allow(&g_client_log)) {
             relay_logf("Status client %s within %d s, dropped\n", problem, STATUS_CLIENT_TIMEOUT_S);
         }
         close(client);

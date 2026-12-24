@@ -40,7 +40,7 @@ a `streamStates` field and the pid of the process it started.
   its publisher (the input: the streamid and its fallback, how a receive failure is
   told and when a silent publisher is closed) and to the downstream (the output: connect, the whole retry schedule, the question before a reconnect and the healthy period
   over a scripted transport and the same fake clock), the command line (every
-  way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), the readers of serve mode (who gets what, the waiting, slow and count limits and what the status API is told about them, over a scripted transport and a fake clock), and the log line (control characters replaced, a long line cut). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
+  way it is refused), the publish hook (its request, every kind of reply and the deadline, against a real TCP server on loopback), the readers of serve mode (who gets what, the waiting, slow and count limits and what the status API is told about them, over a scripted transport and a fake clock), a whole session (the hook before the claim, the claim before the downstream or the readers, the reason and totals of its close line, in both modes), and the log line (control characters replaced, a long line cut, the limits on lines that repeat). Each test is built with the release's `gcc -Wall -Wextra` plus `-Werror`,
   under AddressSanitizer and UndefinedBehaviorSanitizer. The tests that start threads run
   again under ThreadSanitizer; `test_tracker_threads` is there for it: a second of sessions
   that register, sample, take each other over and shut down at once, where the scripted

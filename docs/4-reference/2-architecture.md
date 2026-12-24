@@ -30,7 +30,7 @@ Goryu can serve.
 |---|---|
 | `goryu.c` | Entry point: the listener, the accept loop, shutdown order |
 | `relay_options.c` | The command line (a config file or two URIs) and the status port variable, turned into one options struct. Pure |
-| `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, connect the output, the read/send loop, release) |
+| `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, one receive loop that passes the stream on to the output or the readers, release) |
 | `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid (the connection's, else the downstream URI's), bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
 | `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, and whether a running session may reconnect, under one deadline for connect, send and reply, and logs a refusal or a failure. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
@@ -46,7 +46,8 @@ Goryu can serve.
 | `handshake_log.c` | The log line for a caller libsrt rejects in the handshake: a listen callback records the address and streamid, the libsrt log handler matches the error ([ADR 0018](../adr/0018-log-libsrts-rejected-handshakes-with-their-peer.md)) |
 | `srt_opts.c` | Applies SRT options from a query and reports a refused one |
 | `timed_send.c` | Sends a buffer on a socket with one total deadline; the status thread uses it so a client that stops reading cannot hold it, and the publish hook's request goes through it |
-| `ratelimit.c` | A fixed window that lets a few events through and counts the rest (used for the leg join/leave log lines, the status client lines, the refused publishers and libsrt's own log cap) |
+| `log_limit.c` | A kind of log line that is written at most so often, with the line that counts the rest: the limit, the lock and the summary for all of them (libsrt's own log cap, rejected handshakes, refused publishers, readers, status clients). The accept loop ticks it and shutdown flushes it |
+| `ratelimit.c` | The fixed window under it that lets a few events through and counts the rest; the telemetry rules use it directly for the leg join/leave lines |
 | `net.c`, `log.c`, `runtime.c`, `backoff.c` | Address handling; timestamped logging and the libsrt log cap; the run flag, signals and the two clocks (monotonic for every decision, wall only for status timestamps); the retry delays and one session's retry state |
 
 A session has one slot, and it indexes both tables: the tracker's (its sockets) and

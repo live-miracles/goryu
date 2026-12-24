@@ -1,6 +1,5 @@
 #include "log.h"
 
-#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <time.h>
@@ -8,8 +7,7 @@
 #include <srt/srt.h>
 
 #include "handshake_log.h"
-#include "ratelimit.h"
-#include "runtime.h"
+#include "log_limit.h"
 
 /* The longest line written; a longer one is cut and still ends with its newline. The
  * longest streamid Goryu keeps is 1023 bytes, so no line it writes comes near it. */
@@ -76,8 +74,7 @@ void relay_logf(const char *fmt, ...) {
 #define SRT_LOG_MAX_LINES_PER_SEC 20
 #define SRT_LOG_WINDOW_MS 1000
 
-static pthread_mutex_t g_srt_log_mu = PTHREAD_MUTEX_INITIALIZER;
-static rate_window_t g_srt_log_window; /* the same window the leg log lines use */
+static log_limit_t g_srt_log = LOG_LIMIT("srt", SRT_LOG_MAX_LINES_PER_SEC, SRT_LOG_WINDOW_MS);
 
 static void srt_log_handler(void *opaque, int level, const char *file, int line, const char *area,
                             const char *message) {
@@ -89,20 +86,7 @@ static void srt_log_handler(void *opaque, int level, const char *file, int line,
      * bound, so it neither takes from the cap below nor is dropped by it. */
     if (handshake_log_filter(level, message)) return;
 
-    long long now = now_ms();
-
-    pthread_mutex_lock(&g_srt_log_mu);
-    long long suppressed_to_report =
-        rate_window_take_suppressed(&g_srt_log_window, now, SRT_LOG_WINDOW_MS);
-    int emit =
-        rate_window_allow(&g_srt_log_window, now, SRT_LOG_MAX_LINES_PER_SEC, SRT_LOG_WINDOW_MS);
-    pthread_mutex_unlock(&g_srt_log_mu);
-
-    if (suppressed_to_report > 0) {
-        relay_logf("srt: %lld more log line(s) suppressed in the last second (rate limit)\n",
-                   suppressed_to_report);
-    }
-    if (emit) {
+    if (log_limit_allow(&g_srt_log)) {
         relay_logf("srt[%d] %s: %s\n", level, area ? area : "?", message ? message : "");
     }
 }

@@ -239,7 +239,7 @@ libsrt's own log level is set to errors only at startup, so its per-packet
 diagnostics (for example receive-queue pressure warnings under sustained loss)
 are never formatted. As a backstop, a custom handler caps libsrt's log output
 at 20 lines per second for the whole process, regardless of level, and prints
-one `N more log line(s) suppressed` summary when it trims. The one exception is
+one `srt: N more suppressed in the last 1 s (rate limit)` summary when it trims. The one exception is
 the error that says libsrt rejected a handshake: the handler turns it into a
 [rejected handshake](#rejected-handshakes) line before the cap, with its own limit.
 
@@ -251,7 +251,8 @@ own lines are not capped: they come once per connection or per downstream retry.
 Callers that fail the handshake ([below](#rejected-handshakes)), publishers refused by
 the [publish hook](#publish-hook), a hook that fails before a reconnect and
 [readers](#readers) are the exceptions,
-and have their own limits.
+and have their own limits. Every limit counts what it left out in a line of that form, within
+about a second of the window's end, and at shutdown.
 
 ## Refused SRT options
 

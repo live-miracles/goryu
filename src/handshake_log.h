@@ -24,19 +24,13 @@ int handshake_log_hook(void *opaque, SRTSOCKET ns, int hsversion, const struct s
  * socket's "@id:" that says "rejecting"), writes
  *   Rejected handshake peer=<ip>:<port> reason=<passphrase|encryption|other> streamid=<id>
  * through relay_logf, bounded by its own rate window, and returns 1: the line is consumed,
- * whether or not it was written. Returns 0 for any other line. Also writes the summary of
- * a window that suppressed lines. */
+ * whether or not it was written. Returns 0 for any other line. */
 int handshake_log_filter(int level, const char *message);
 
 /* For a listener callback that refuses the handshake itself (it returns -1), which libsrt
  * does not explain in any error line: writes the line above with `reason` for the handshake
  * handshake_log_hook last saw on this thread, under the same rate window. */
 void handshake_log_refused(const char *reason);
-
-/* Writes the summary of a window that suppressed lines, once the window has ended. The
- * accept loop calls it at least once a second, so the summary of a burst that then goes
- * quiet is still written (see rate_window_take_suppressed). */
-void handshake_log_tick(void);
 
 /* What the libsrt message says about a refused handshake: "passphrase" (the caller's key
  * did not match), "encryption" (one side encrypts and the other does not: a caller with no

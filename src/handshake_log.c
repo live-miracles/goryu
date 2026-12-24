@@ -1,14 +1,12 @@
 #include "handshake_log.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <string.h>
 #include <syslog.h>
 
 #include "log.h"
+#include "log_limit.h"
 #include "net.h"
-#include "ratelimit.h"
-#include "runtime.h"
 
 /* libsrt's longest streamid (MAX_SID_LENGTH) plus the terminator. */
 #define HANDSHAKE_STREAMID_MAX 512
@@ -24,8 +22,8 @@ static __thread struct {
     char streamid[HANDSHAKE_STREAMID_MAX + 1];
 } g_pending;
 
-static pthread_mutex_t g_window_mu = PTHREAD_MUTEX_INITIALIZER;
-static rate_window_t g_window;
+static log_limit_t g_rejected_log =
+    LOG_LIMIT("Rejected handshake", HANDSHAKE_LOG_MAX_PER_WINDOW, HANDSHAKE_LOG_WINDOW_MS);
 
 int handshake_log_hook(void *opaque, SRTSOCKET ns, int hsversion, const struct sockaddr *peer,
                        const char *streamid) {
@@ -51,23 +49,16 @@ int handshake_log_hook(void *opaque, SRTSOCKET ns, int hsversion, const struct s
 }
 
 /* One line per handshake, within the window. */
-static void log_pending(const char *reason, long long now) {
+static void log_pending(const char *reason) {
     g_pending.valid = 0;
-
-    pthread_mutex_lock(&g_window_mu);
-    int emit =
-        rate_window_allow(&g_window, now, HANDSHAKE_LOG_MAX_PER_WINDOW, HANDSHAKE_LOG_WINDOW_MS);
-    pthread_mutex_unlock(&g_window_mu);
-    if (emit) {
+    if (log_limit_allow(&g_rejected_log)) {
         relay_logf("Rejected handshake peer=%s:%d reason=%s streamid=%s\n", g_pending.ip,
                    g_pending.port, reason, g_pending.streamid);
     }
 }
 
 void handshake_log_refused(const char *reason) {
-    long long now = now_ms();
-    handshake_log_tick();
-    if (g_pending.valid) log_pending(reason, now);
+    if (g_pending.valid) log_pending(reason);
 }
 
 /* Every refusal that is about the encryption goes through one of these messages in
@@ -84,21 +75,7 @@ const char *handshake_reject_reason(const char *message) {
     return "other";
 }
 
-void handshake_log_tick(void) {
-    pthread_mutex_lock(&g_window_mu);
-    long long suppressed =
-        rate_window_take_suppressed(&g_window, now_ms(), HANDSHAKE_LOG_WINDOW_MS);
-    pthread_mutex_unlock(&g_window_mu);
-    if (suppressed > 0) {
-        relay_logf("Rejected handshake: %lld more suppressed in the last %d s (rate limit)\n",
-                   suppressed, HANDSHAKE_LOG_WINDOW_MS / 1000);
-    }
-}
-
 int handshake_log_filter(int level, const char *message) {
-    long long now = now_ms();
-    handshake_log_tick();
-
     if (level > LOG_ERR || !message || !g_pending.valid) return 0;
     char conid[24];
     snprintf(conid, sizeof conid, "@%d:", g_pending.sock);
@@ -107,6 +84,6 @@ int handshake_log_filter(int level, const char *message) {
     if (!reason) return 0;
 
     /* Also if libsrt explains the refusal twice: the first line clears the record. */
-    log_pending(reason, now);
+    log_pending(reason);
     return 1;
 }

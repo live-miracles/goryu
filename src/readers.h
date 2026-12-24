@@ -77,9 +77,8 @@ void readers_init(const reader_transport_t *transport);
  * when the streamid is empty or all MAX_READERS slots are in use. Both are logged. */
 void readers_add(SRTSOCKET sock, const char *streamid, const char *ip, int port);
 
-/* Closes the readers that left, waited too long or were too slow, and writes the summaries of
- * the log windows. Call it about twice a second: the limits are kept to within that and
- * one sample. */
+/* Closes the readers that left, waited too long or were too slow. Call it about twice a second: the
+ * limits are kept to within that and one sample. */
 void readers_tick(void);
 
 /* Shutdown: closes every reader. The reader thread's last act. */
