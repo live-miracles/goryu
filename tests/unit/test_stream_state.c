@@ -5,12 +5,10 @@
 
 #include "../../src/stream_state.h"
 #include "../../src/telemetry.h"
+#include "fake_log.h"
 #include "test.h"
 
-#include <stdarg.h>
 #include <stdlib.h>
-
-/* ---- stubs for what stream_state.c takes from log.c and runtime.c ---- */
 
 /* Two clocks, set apart so a test can tell which one the code read: the monotonic one
  * decides, the wall one is only shown. */
@@ -21,22 +19,6 @@ long long now_ms(void) {
 }
 long long wall_ms(void) {
     return g_wall;
-}
-
-static char g_log[64][256];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (g_log_count < 64) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-
-static int logged(const char *text) {
-    for (int i = 0; i < g_log_count; ++i) {
-        if (strstr(g_log[i], text)) return 1;
-    }
-    return 0;
 }
 
 static relay_stream_state_t *g_snap;

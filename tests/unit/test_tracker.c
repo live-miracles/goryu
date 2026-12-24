@@ -7,69 +7,19 @@
 #include "../../src/relay_common.h"
 #include "../../src/stream_state.h"
 #include "../../src/tracker.h"
+#include "fake_clock.h"
+#include "fake_log.h"
+#include "fake_srt_close.h"
 #include "test.h"
 
 #include <pthread.h>
-#include <stdarg.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <time.h>
 #include <unistd.h>
 
-/* ---- stubs for what tracker.c takes from libsrt, log.c and runtime.c ---- */
-
-static long long g_now;
-static int g_running;
-/* Called by sleep_ms() with the time slept so far in the wait, so a test can play the
- * other threads: a holder that keeps sending, one that notices it was closed, ... */
-static void (*g_on_sleep)(void);
-static int g_sleeps;
-
-long long now_ms(void) {
-    return g_now;
-}
-long long wall_ms(void) {
-    return g_now + 1700000000000LL;
-}
-int relay_running(void) {
-    return g_running;
-}
-void sleep_ms(int ms) {
-    g_now += ms;
-    ++g_sleeps;
-    if (g_on_sleep) g_on_sleep();
-}
-
-#define MAX_CLOSED 32
-static SRTSOCKET g_closed[MAX_CLOSED];
-static int g_closed_count;
-int srt_close(SRTSOCKET u) {
-    if (g_closed_count < MAX_CLOSED) g_closed[g_closed_count] = u;
-    ++g_closed_count;
-    return 0;
-}
-
 static int closed_times(SRTSOCKET sock) {
-    int n = 0;
-    for (int i = 0; i < g_closed_count && i < MAX_CLOSED; ++i)
-        if (g_closed[i] == sock) ++n;
-    return n;
-}
-
-static char g_log[64][256];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (g_log_count < 64) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-
-static int logged(const char *text) {
-    int n = 0;
-    for (int i = 0; i < g_log_count; ++i)
-        if (strstr(g_log[i], text)) ++n;
-    return n;
+    return g_closed[sock];
 }
 
 static relay_stream_state_t *g_snap;
@@ -87,7 +37,7 @@ static void reset(void) {
     g_running = 1;
     g_on_sleep = NULL;
     g_sleeps = 0;
-    g_closed_count = 0;
+    fake_close_reset();
     g_log_count = 0;
 }
 
@@ -626,7 +576,7 @@ static void test_each_socket_is_closed_exactly_once(void) {
     CHECK(tracker_is_current(a, 10, 20));
     tracker_close_output(a, 21); /* not the tracked socket */
     tracker_close_output(a, SRT_INVALID_SOCK);
-    CHECK(g_closed_count == 0 && tracker_is_current(a, 10, 20));
+    CHECK(g_closes == 0 && tracker_is_current(a, 10, 20));
     tracker_close_output(a, 20);
     tracker_close_output(a, 20); /* already closed */
     CHECK(closed_times(20) == 1);

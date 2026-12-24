@@ -8,45 +8,12 @@
 #include "../../src/relay_common.h"
 #include "../../src/stream_state.h"
 #include "../../src/tracker.h"
+#include "fake_clock.h"
+#include "fake_log.h"
+#include "fake_srt_close.h"
 #include "test.h"
 
-#include <stdarg.h>
 #include <stdlib.h>
-
-/* ---- stubs for what the modules take from libsrt, log.c and runtime.c ---- */
-
-static long long g_now;
-long long now_ms(void) {
-    return g_now;
-}
-long long wall_ms(void) {
-    return g_now + 1700000000000LL;
-}
-int relay_running(void) {
-    return 1;
-}
-void sleep_ms(int ms) {
-    g_now += ms;
-}
-int srt_close(SRTSOCKET u) {
-    (void)u;
-    return 0;
-}
-
-static char g_log[64][256];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (g_log_count < 64) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-static int logged(const char *text) {
-    int n = 0;
-    for (int i = 0; i < g_log_count; ++i)
-        if (strstr(g_log[i], text)) ++n;
-    return n;
-}
 
 /* ---- the scripted transport ---- */
 

@@ -8,56 +8,16 @@
 #include "../../src/relay_common.h"
 #include "../../src/stream_state.h"
 #include "../../src/tracker.h"
+#include "fake_clock.h"
+#include "fake_log.h"
+#include "fake_srt_close.h"
 #include "test.h"
 
 #include <arpa/inet.h>
-#include <stdarg.h>
 #include <stdlib.h>
 
-/* ---- stubs for what the modules take from libsrt, log.c and runtime.c ---- */
-
-static long long g_now;
-long long now_ms(void) {
-    return g_now;
-}
-long long wall_ms(void) {
-    return g_now + 1700000000000LL;
-}
-int relay_running(void) {
-    return 1;
-}
-void sleep_ms(int ms) {
-    g_now += ms;
-}
-
-#define MAX_CLOSED 32
-static SRTSOCKET g_closed[MAX_CLOSED];
-static int g_closed_count;
-int srt_close(SRTSOCKET u) {
-    if (g_closed_count < MAX_CLOSED) g_closed[g_closed_count] = u;
-    ++g_closed_count;
-    return 0;
-}
 static int closed_times(SRTSOCKET sock) {
-    int n = 0;
-    for (int i = 0; i < g_closed_count && i < MAX_CLOSED; ++i)
-        if (g_closed[i] == sock) ++n;
-    return n;
-}
-
-static char g_log[64][256];
-static int g_log_count;
-void relay_logf(const char *fmt, ...) {
-    va_list ap;
-    va_start(ap, fmt);
-    if (g_log_count < 64) vsnprintf(g_log[g_log_count++], sizeof g_log[0], fmt, ap);
-    va_end(ap);
-}
-static int logged(const char *text) {
-    int n = 0;
-    for (int i = 0; i < g_log_count; ++i)
-        if (strstr(g_log[i], text)) ++n;
-    return n;
+    return g_closed[sock];
 }
 
 /* ---- the scripted transport ---- */
@@ -148,7 +108,7 @@ static void start_with(const char *streamid, const output_permission_t *permissi
     for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
         stream_state_end(i);
     g_now = 1000;
-    g_closed_count = 0;
+    fake_close_reset();
     g_log_count = 0;
     g_open_fails = g_connect_fails = g_send_fails = 0;
     g_opens = g_connects = g_sends = 0;
@@ -230,7 +190,7 @@ static void test_a_failed_open_is_a_failure_too(void) {
     start("camera1/main");
     g_open_fails = 1;
     output_service(&g_out);
-    CHECK(g_opens == 1 && g_connects == 0 && g_closed_count == 0);
+    CHECK(g_opens == 1 && g_connects == 0 && g_closes == 0);
     CHECK(snapshot(g_slot)->retry_failures == 1);
     CHECK_STR(stream_error(),
               "Failed to publish to downstream output: fake open failed; retrying in 1000 ms");
