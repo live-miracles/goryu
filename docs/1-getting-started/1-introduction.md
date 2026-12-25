@@ -1,13 +1,13 @@
 # Introduction
 
-Goryu is a standalone SRT server for bonded input. It listens on one SRT port, accepts the
-encoder's connection, and passes the MPEG-TS payload on in one of two ways:
+Goryu is a tiny standalone SRT server that supports bonding. It listens on one SRT port,
+accepts the encoder's connection, and passes the MPEG-TS payload on in one of two ways:
 
-- **Forward mode:** to a downstream SRT server, copying the caller's `streamid` onto the
-  outgoing connection.
 - **Serve mode:** to [readers](../2-usage/1-configuration.md#serving-readers), SRT callers on the
   same host that ask for a stream by its `streamid`. It saves the second SRT hop when the
   programs that use the stream run next to Goryu.
+- **Forward mode** (relay): to a downstream SRT server, copying the caller's `streamid` onto the
+  outgoing connection.
 
 It exists because SRT _bonding_ (one stream sent over several links at once)
 is implemented in libsrt as a socket group, and most SRT servers cannot accept a

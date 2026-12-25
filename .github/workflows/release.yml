@@ -125,5 +125,5 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
           repository: ${{ env.DOCKERHUB_IMAGE }}
-          short-description: 'Bonded SRT relay: merges an SRT bonding group into one stream for SRS, MediaMTX and Restreamer'
+          short-description: 'Tiny SRT server with bonding: serve the merged stream locally or relay it to your SRT server'
           readme-filepath: docker/README.dockerhub.md
