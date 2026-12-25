@@ -133,6 +133,33 @@ static int open_fds(void) {
     return n;
 }
 
+/* ---- setting it up ---- */
+
+static void test_setting_up(void) {
+    publish_hook_t hook;
+    g_log[0] = '\0';
+    CHECK(publish_hook_init(&hook, "127.0.0.1", 9000, "/publish?token=sekret") == 0);
+    const struct sockaddr_in *sa = (const struct sockaddr_in *)&hook.addr;
+    CHECK(hook.enabled && hook.port == 9000 && hook.addrlen == sizeof *sa);
+    CHECK(sa->sin_addr.s_addr == htonl(INADDR_LOOPBACK) && ntohs(sa->sin_port) == 9000);
+    CHECK_STR(hook.host, "127.0.0.1");
+    CHECK_STR(hook.path, "/publish?token=sekret");
+    /* the path may hold a token */
+    CHECK_STR(g_log, "Publish hook on: asking 127.0.0.1:9000 about each new publisher\n");
+
+    g_log[0] = '\0';
+    CHECK(publish_hook_init(&hook, "", 0, "") == 0);
+    CHECK(!hook.enabled);
+    CHECK_STR(g_log, "Publish hook off\n");
+
+    g_log[0] = '\0';
+    CHECK(publish_hook_init(&hook, "a..b", 9000, "/sekret") == -1); /* no name to look up */
+    CHECK(!hook.enabled);
+    CHECK(strstr(g_log, "getaddrinfo failed for publish_hook a..b:9000") &&
+          !strstr(g_log, "sekret"));
+    g_log[0] = '\0';
+}
+
 /* ---- asking ---- */
 
 static void test_the_request(void) {
@@ -445,6 +472,7 @@ static void test_failures_before_a_reconnect_have_their_own_limit(void) {
 }
 
 int main(void) {
+    test_setting_up();
     test_the_request();
     test_the_streamid_is_escaped_and_not_interpreted();
     test_the_longest_streamid();
