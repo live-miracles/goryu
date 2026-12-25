@@ -71,6 +71,14 @@ static int transport_connect(SRTSOCKET sock, const output_target_t *target, cons
         return refuse_option(opt_error, err, err_sz);
     }
 
+    /* A publisher may send packets of up to 1456 bytes. libsrt's default of 1316 refuses to send
+     * a longer one, so such a stream failed at its first packet, on every reconnect. */
+    int payload = SRT_LIVE_MAX_PLSIZE;
+    if (set_srt_flag(sock, SRTO_PAYLOADSIZE, "payloadsize", &payload, sizeof payload, opt_error,
+                     sizeof opt_error) != 0) {
+        return refuse_option(opt_error, err, err_sz);
+    }
+
     if (streamid[0] && set_srt_flag(sock, SRTO_STREAMID, "streamid", streamid,
                                     (int)strlen(streamid), opt_error, sizeof opt_error) != 0) {
         return refuse_option(opt_error, err, err_sz);
