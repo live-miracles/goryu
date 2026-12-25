@@ -46,7 +46,7 @@ typedef struct step {
 
 static char g_conn_streamid[64];
 static step_t g_steps[16];
-static int g_step_count, g_next_step;
+static int g_step_count, g_next_step, g_input_closes;
 
 static void then(input_result_t result, const char *data, void (*before)(void)) {
     g_steps[g_step_count++] = (step_t){result, data, before};
@@ -61,9 +61,14 @@ static int input_transport_connected(SRTSOCKET conn) {
     return g_connected && !g_closed[conn];
 }
 /* The steps in turn, then a publisher that has left. */
-static input_result_t input_transport_recv(SRTSOCKET conn, char *buf, int cap, int *len,
+static void input_transport_close(int epoll) {
+    (void)epoll;
+    ++g_input_closes;
+}
+static input_result_t input_transport_recv(SRTSOCKET conn, int epoll, char *buf, int cap, int *len,
                                            char *reason, size_t reason_sz) {
     (void)conn;
+    (void)epoll;
     if (g_next_step == g_step_count) return INPUT_CLOSED;
     const step_t *step = &g_steps[g_next_step++];
     if (step->before) step->before();
@@ -76,6 +81,7 @@ const input_transport_t srt_input_transport = {
     .open = input_transport_open,
     .connected = input_transport_connected,
     .recv = input_transport_recv,
+    .close = input_transport_close,
 };
 
 /* ---- the scripted downstream ---- */
@@ -201,7 +207,7 @@ static void reset(const char *streamid) {
     g_on_close = input_closed;
     g_on_input_close = NULL;
     snprintf(g_conn_streamid, sizeof g_conn_streamid, "%s", streamid);
-    g_step_count = g_next_step = 0;
+    g_step_count = g_next_step = g_input_closes = 0;
     g_connects = g_connect_fails = g_send_fails = 0;
     g_next_out = 100;
     g_sent[0] = g_out_streamid[0] = g_read[0] = '\0';
@@ -224,6 +230,7 @@ static void run(const output_target_t *target) {
     session_spawn(CONN, target, &g_hook, &peer);
     tracker_wait_all();
     CHECK(g_closed[CONN] == 1); /* however it ended */
+    CHECK(g_input_closes == 1);
     for (SRTSOCKET s = 100; s < g_next_out; ++s)
         CHECK(g_closed[s] == 1);
 }

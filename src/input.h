@@ -6,7 +6,7 @@
 
 #include <srt/srt.h>
 
-/* How long a receive may block without data. A session whose publisher goes silent
+/* How long a receive may wait without data. A session whose publisher goes silent
  * would otherwise sit in the call indefinitely, and srt_close() from another thread
  * (duplicate takeover) does not wake a blocked receive on a bonded group: libsrt defers
  * closing a group that is in use. Waking lets the session notice that it was closed.
@@ -44,6 +44,11 @@ typedef struct input_info {
     /* Why the receive timeout could not be applied, "" if it was. Not fatal: the
      * session still forwards, it only notices a closed connection later. */
     char timeout_error[256];
+    /* What a bonded input waits on; -1 for a plain one, which waits in its receive. */
+    int epoll;
+    /* Why a bonded input has no epoll, "" if it has one. Not fatal either: it waits in its
+     * receive too, with what srt_input.c says that costs. */
+    char epoll_error[256];
 } input_info_t;
 
 /* The calls an input makes on the accepted connection, so the reporting rules in input.c
@@ -51,16 +56,19 @@ typedef struct input_info {
 typedef struct input_transport {
     /* Names the receive call in messages ("srt_recvmsg2"). */
     const char *recv_op;
-    /* Applies the receive timeout and describes the connection. */
+    /* Sets up how the connection is waited on, and describes it. */
     void (*open)(SRTSOCKET conn, int recv_timeout_ms, input_info_t *info);
     /* Whether the connection is still up (or still coming up). */
     int (*connected)(SRTSOCKET conn);
     /* One receive of at most `cap` bytes, bounded by the receive timeout. Returns
      * INPUT_DATA with `*len` > 0; INPUT_IDLE for a timeout (or nothing read);
      * INPUT_CLOSED when the connection was lost; INPUT_FAILED with libsrt's reason in
-     * `reason` for anything else. It neither logs nor records. */
-    input_result_t (*recv)(SRTSOCKET conn, char *buf, int cap, int *len, char *reason,
+     * `reason` for anything else. After waiting on `epoll` it may say INPUT_IDLE although a
+     * packet has come: the next receive has it. It neither logs nor records. */
+    input_result_t (*recv)(SRTSOCKET conn, int epoll, char *buf, int cap, int *len, char *reason,
                            size_t reason_sz);
+    /* Releases what open made: the epoll, not the connection. */
+    void (*close)(int epoll);
 } input_transport_t;
 
 /* One session's connection to its publisher, from accept to the end. Owned by the
@@ -69,6 +77,7 @@ typedef struct input_transport {
 typedef struct input {
     const input_transport_t *transport;
     SRTSOCKET conn;
+    int epoll; /* the transport's, from its open to its close */
     int slot;
     int bonded;
     char streamid[1024]; /* the one the publisher set, "" if none */
@@ -91,5 +100,8 @@ int input_connected(const input_t *in);
  * receive that times out after INPUT_SILENCE_TIMEOUT_MS without a packet is
  * INPUT_SILENT. */
 input_result_t input_recv(input_t *in, char *buf, int cap, int *len);
+
+/* Releases what input_open made, once, after the last receive. The socket stays the tracker's. */
+void input_close(input_t *in);
 
 #endif

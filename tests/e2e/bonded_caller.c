@@ -14,7 +14,7 @@
  *                 [--drop-leg INDEX --drop-after SECONDS]
  *                 [--add-local IP --add-after SECONDS]
  *                 [--flap-leg INDEX --flap-interval SECONDS --flap-toggles N]
- *                 [--reconnect SECONDS]
+ *                 [--reconnect SECONDS] [--swap-local IP --swap-after SECONDS]
  *                 [--type broadcast|backup|plain] [--weights W,W,...]
  *                 [--sequence KBPS] [--messages N] [--hold SECONDS]
  *                 [--burst N --pause SECONDS] [--full 1] [--large 1]
@@ -38,6 +38,9 @@
  *
  * --flap-leg closes the leg, then reconnects it, then closes it again, every
  * --flap-interval seconds, N times in all: a link that keeps going up and down.
+ *
+ * --swap-local replaces the first leg by one from that address, and closes the first before the
+ * new one has connected, so the group has no leg for a moment.
  *
  * --reconnect looks at the legs every SECONDS and connects again those that libsrt has given
  * up, as an encoder does when a link has failed. The stream goes on meanwhile.
@@ -181,6 +184,8 @@ int main(int argc, char **argv) {
     double flap_interval = 1.5;
     int flap_toggles = 0;
     double reconnect = 0;
+    const char *swap_local = NULL;
+    double swap_after = 0;
     const char *type = "broadcast";
     const char *weights = "";
     int sequence_kbps = 0;
@@ -222,6 +227,10 @@ int main(int argc, char **argv) {
             flap_toggles = atoi(v);
         else if (!strcmp(k, "--reconnect"))
             reconnect = atof(v);
+        else if (!strcmp(k, "--swap-local"))
+            swap_local = v;
+        else if (!strcmp(k, "--swap-after"))
+            swap_after = atof(v);
         else if (!strcmp(k, "--type"))
             type = v;
         else if (!strcmp(k, "--weights"))
@@ -309,7 +318,7 @@ int main(int argc, char **argv) {
             die("srt_connect");
         fprintf(stderr, "bonded_caller: connected, plain\n");
         drop_leg = flap_leg = -1;
-        add_local = NULL;
+        add_local = swap_local = NULL;
         reconnect = 0;
     } else {
         if (srt_connect_group(group, cfg, legs) == SRT_ERROR) die("srt_connect_group");
@@ -343,6 +352,18 @@ int main(int argc, char **argv) {
             settle_legs(group, cfg, src, legs, &target);
             added = 1;
             fprintf(stderr, "bonded_caller: added leg %s\n", add_local);
+        }
+
+        if (swap_local && t >= swap_after) {
+            SRTSOCKET old = cfg[0].id;
+            src[0] = make_addr(swap_local, 0);
+            cfg[0] = srt_prepare_endpoint((struct sockaddr *)&src[0], (struct sockaddr *)&target,
+                                          sizeof target);
+            if (srt_connect_group(group, &cfg[0], 1) == SRT_ERROR) die("swap leg");
+            srt_close(old);
+            settle_legs(group, cfg, src, legs, &target);
+            swap_local = NULL;
+            fprintf(stderr, "bonded_caller: swapped leg 0\n");
         }
 
         if (flap_leg >= 0 && flap_leg < legs && flap_done < flap_toggles && t >= next_flap_at) {

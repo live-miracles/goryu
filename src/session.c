@@ -176,6 +176,7 @@ static void *session_main(void *arg) {
                    s.peer_ip, s.peer_port, streamid_or_empty(s.input.streamid), close_reason,
                    now_ms() - started_at_ms, did, s.bytes, did, s.packets);
     }
+    input_close(&s.input);
     tracker_release(s.slot, conn);
     return NULL;
 }

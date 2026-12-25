@@ -593,16 +593,18 @@ scenario_forward() {
 
 # A publisher may send up to 1456 bytes in a packet, more than libsrt lets out by default. The
 # downstream is a second relay that serves, so both modes carry them and every byte is checked.
-large_packets() { # large_packets <plain|bonded>
-    local reader_port=$((OUT + 3)) status2=$((OUT + 4))
-    write_config "$WORK/c.json" ""
+start_serving_downstream() { # listens on OUT; its reader port is OUT+3
     printf '{"input_host":"127.0.0.1","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d}\n' \
-        "$OUT" "$status2" "$reader_port" >"$WORK/serve.json"
+        "$OUT" "$((OUT + 4))" "$((OUT + 3))" >"$WORK/serve.json"
     LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$WORK/serve.json" >"$WORK/serve.log" 2>&1 &
     PIDS+=("$!")
     check "the serving relay is up" wait_for 5 log_has "Status HTTP listening" "$WORK/serve.log"
+}
+large_packets() { # large_packets <plain|bonded>
+    write_config "$WORK/c.json" ""
+    start_serving_downstream
     start_goryu "$WORK/c.json" "$WORK/g.log"
-    OUT="$reader_port" start_readers all demo/large
+    OUT="$((OUT + 3))" start_readers all demo/large
     start_numbered "$1" demo/large 1500 --large 1
     check "the publisher sends all 1500 messages" exited_within "$PUB_PID" 30
     sleep 1 # the latency of both relays and the report's interval
@@ -991,6 +993,50 @@ scenario_bonded_backup() {
     check "forwarding continues on the backup leg" forwarding demo/bk
     check "the downstream never reconnected" field_is demo/bk .retryFailures 0
     check "and is still connected" field_is demo/bk .outputConnected true
+}
+
+# What the main leg brought is still in the latency buffer when it closes. libsrt's blocking
+# receive skips a closed leg, and it spun until libsrt had removed the leg, so those packets were
+# lost and, with nothing more to receive, a core was busy for a minute.
+scenario_bonded_leg_closes() {
+    ports 86
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers moving demo/moving
+    start_readers quiet demo/quiet
+    local backup=(--type backup --locals 127.0.0.1,127.0.0.2 --weights 10,1 --latency 1000 --drop-leg 0 --drop-after 2)
+    NUMBERED_RATE=4000 start_numbered bonded demo/moving 4000 "${backup[@]}" --hold 2
+    check "the backup group sends on after its main leg closed" exited_within "$PUB_PID" 40
+    check "no packet is lost with the leg" readers_are moving "$WHOLE and .messages == 4000"
+    # The leg closes just after the last message, and nothing follows.
+    NUMBERED_RATE=4000 start_numbered bonded demo/quiet 1345 "${backup[@]}" --hold 30
+    check "the group goes quiet as its main leg closes" wait_for 10 log_has "Bonded leg left streamid=demo/quiet" "$WORK/g.log"
+    check "without costing a core" stays_calm "$GPID"
+    check "what the leg had brought still arrives" readers_are quiet "$WHOLE and .messages == 1345"
+    check "and the silent publisher is closed in time" wait_for 14 log_has \
+        "Connection closed .*streamid=demo/quiet reason=input_silent" "$WORK/g.log"
+}
+
+# The only leg is replaced while the session waits for a downstream that does not answer, so it
+# sees neither the leg close nor the group without one. libsrt had marked the group as failed by
+# then, for good: waiting for that mark as well as for packets, the session never waited again.
+scenario_bonded_leg_replaced() {
+    ports 87
+    write_config "$WORK/c.json" ""
+    python3 -c "import socket,time; s=socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind(('127.0.0.1', $OUT)); time.sleep(60)" &
+    local deaf=$!
+    PIDS+=("$deaf")
+    wait_for 5 sink_listening
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_numbered bonded demo/swap 20000 --locals 127.0.0.1 --swap-local 127.0.0.2 --swap-after 1
+    check "the first connect gets no answer" wait_for 8 log_has "Output publish retry streamid=demo/swap failures=1" "$WORK/g.log"
+    check "the leg was replaced meanwhile" log_has "swapped leg 0" "$WORK/bonded.log"
+    kill "$deaf"; wait "$deaf" 2>/dev/null
+    start_serving_downstream
+    check "the stream reaches the downstream" wait_for 20 active_and_connected demo/swap
+    check "over the new leg" wait_for 5 field_is demo/swap '[.input.legs[].ip] | tostring' '["127.0.0.2"]'
+    check "without costing a core" stays_calm "$GPID"
+    check "and it is still flowing" forwarding demo/swap
 }
 
 scenario_bonded_flap() {
@@ -2180,7 +2226,7 @@ scenario_bonded_link_late() {
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key output_passphrase forward large_packets bonded_large_packets downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
-    status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
+    status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_leg_closes bonded_leg_replaced bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
