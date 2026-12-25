@@ -18,6 +18,10 @@ _Avoid_: stream name, path
 One publication, identified by its streamid. At most one stream per streamid is active at a time, and each appears as one entry in the status API.
 _Avoid_: channel, feed
 
+**Publisher port**:
+The SRT port that publishers connect to, bonded or plain. Every relay has one.
+_Avoid_: the listener, input port
+
 **Session**:
 One accepted publisher connection in Goryu, from accept until it ends. A session with a streamid holds that stream; a session with an empty streamid has no stream (it is still forwarded, and in serve mode it is refused), and a refused publisher or a rejected duplicate never gets one.
 _Avoid_: connection, client, worker
@@ -44,6 +48,10 @@ Goryu hands its streams to readers instead of a downstream. Set with `reader_por
 **Reader**:
 A local SRT caller that pulls one stream from Goryu in serve mode, by its streamid. It is **waiting** while its stream has no publisher. A program that opens three connections is three readers.
 _Avoid_: player, puller, client, subscriber
+
+**Reader port**:
+The SRT port that readers connect to in serve mode, on loopback only. It accepts no groups.
+_Avoid_: the listener, output port
 
 **Too slow**:
 Describes a reader that keeps losing packets because it does not take them in time. After 10 s of it the reader is closed; see [ADR 0021](docs/adr/0021-serve-readers-as-an-alternative-to-forwarding.md).

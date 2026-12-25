@@ -48,6 +48,7 @@
 #include "relay_config.h"
 #include "runtime.h"
 #include "session.h"
+#include "srt_listener.h"
 #include "srt_log.h"
 #include "srt_opts.h"
 #include "status_api.h"
@@ -55,12 +56,7 @@
 #include "tracker.h"
 
 #define LISTEN_BACKLOG 64
-#define MAX_EVENTS 16
 
-/* An error on the listener that stays, such as no file descriptors left, would otherwise be
- * retried and logged as fast as the loop turns: 1.8 million lines in a few seconds when every
- * srt_accept was made to fail. The pause is the reader port's. */
-#define LISTENER_ERROR_PAUSE_MS 100
 static log_limit_t g_listener_log = LOG_LIMIT("Listener error", 3, 60000);
 static log_limit_t g_left_log = LOG_LIMIT("Publisher left early", 3, 60000);
 
@@ -70,70 +66,26 @@ static log_limit_t g_left_log = LOG_LIMIT("Publisher left early", 3, 60000);
 
 static const char *RELAY_VERSION_STRING = RELAY_VERSION;
 
-/* Creates, configures, binds and starts listening on the encoder-facing socket.
- * Returns SRT_INVALID_SOCK after logging why. */
-static SRTSOCKET open_listener(const char *host, int port, const srt_settings_t *settings) {
-    SRTSOCKET srv = srt_create_socket();
-    if (srv == SRT_INVALID_SOCK) {
-        set_last_errorf("srt_create_socket: %s", srt_getlasterror_str());
-        relay_logf("srt_create_socket: %s\n", srt_getlasterror_str());
-        return SRT_INVALID_SOCK;
-    }
-
-    char opt_error[256];
-    if (apply_srt_opts(srv, settings, opt_error, sizeof opt_error) != 0) {
-        set_last_errorf("input socket: %s", opt_error);
-        relay_logf("input socket: %s\n", opt_error);
-        srt_close(srv);
-        return SRT_INVALID_SOCK;
-    }
-
-    /* A caller that leaves while it is queued is taken off libsrt's queue, but the listener
-     * still counts as ready. A blocking srt_accept then held the main thread, shutdown
-     * included, until the next caller. */
-    const int off = 0;
-    if (set_srt_flag(srv, SRTO_RCVSYN, "rcvsyn", &off, sizeof off, opt_error, sizeof opt_error) !=
-        0) {
-        set_last_errorf("input socket: %s", opt_error);
-        relay_logf("input socket: %s\n", opt_error);
-        srt_close(srv);
-        return SRT_INVALID_SOCK;
-    }
-
-    struct sockaddr_in sa;
-    if (resolve_input_bind_addr(host, port, &sa) < 0) {
-        srt_close(srv);
-        return SRT_INVALID_SOCK;
-    }
-
-    if (srt_bind(srv, (struct sockaddr *)&sa, sizeof sa) == SRT_ERROR) {
-        set_last_errorf("srt_bind %s:%d: %s", host, port, srt_getlasterror_str());
-        relay_logf("srt_bind %s:%d: %s\n", host, port, srt_getlasterror_str());
-        srt_close(srv);
-        return SRT_INVALID_SOCK;
-    }
-    /* libsrt refuses a caller with a wrong or missing passphrase inside its handshake,
-     * before srt_accept returns, so this callback is the only place its address is seen. A
-     * failure here only costs those log lines, so the relay starts without them. */
-    if (srt_listen_callback(srv, srt_log_handshake_hook, NULL) == SRT_ERROR) {
-        set_last_errorf("srt_listen_callback: %s", srt_getlasterror_str());
-        relay_logf("srt_listen_callback: %s (rejected handshakes will not be logged)\n",
-                   srt_getlasterror_str());
-    }
-    if (srt_listen(srv, LISTEN_BACKLOG) == SRT_ERROR) {
-        set_last_errorf("srt_listen: %s", srt_getlasterror_str());
-        relay_logf("srt_listen: %s\n", srt_getlasterror_str());
-        srt_close(srv);
-        return SRT_INVALID_SOCK;
-    }
-    return srv;
+static int set_input_options(SRTSOCKET sock, const void *settings, char *err, size_t err_sz) {
+    return apply_srt_opts(sock, settings, err, err_sz);
 }
 
-static void listener_failed(const char *op) {
-    const char *reason = srt_getlasterror_str();
-    set_last_errorf("%s: %s", op, reason);
-    if (log_limit_allow(&g_listener_log)) relay_logf("%s: %s\n", op, reason);
-    sleep_ms(LISTENER_ERROR_PAUSE_MS);
+/* Opens the publisher port. Returns 0, or -1 after logging why. */
+static int open_publisher_port(srt_listener_t *port, const relay_config_t *cfg) {
+    char bind_op[300];
+    snprintf(bind_op, sizeof bind_op, "srt_bind %s:%d", cfg->in_host, cfg->in_port);
+    srt_listener_spec_t spec = {
+        .error_prefix = "",
+        .option_prefix = "input socket: ",
+        .bind_op = bind_op,
+        .backlog = LISTEN_BACKLOG,
+        .set_options = set_input_options,
+        .ctx = &cfg->in_srt,
+        .handshake_hook = srt_log_handshake_hook,
+        .error_log = &g_listener_log,
+    };
+    if (resolve_input_bind_addr(cfg->in_host, cfg->in_port, &spec.addr) < 0) return -1;
+    return srt_listener_open(port, &spec);
 }
 
 /* Whether a session can take an accepted connection; if not, why is logged.
@@ -164,31 +116,18 @@ static int ready_for_session(SRTSOCKET conn, const struct sockaddr_storage *peer
 
 /* Accepts connections until the process is asked to stop; each one becomes a
  * session thread. */
-static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
+static void accept_loop(srt_listener_t *port, const output_target_t *target,
                         const publish_hook_t *hook) {
     while (relay_running()) {
-        SRT_EPOLL_EVENT ev[MAX_EVENTS];
-        int n = srt_epoll_uwait(ep, ev, MAX_EVENTS, 1000);
+        struct sockaddr_storage peer;
+        SRTSOCKET conn = srt_listener_accept(port, 1000, &peer);
         log_limit_tick();
-        if (n < 0) listener_failed("srt_epoll_uwait");
-
-        for (int i = 0; i < n && relay_running(); ++i) {
-            if (ev[i].fd != srv) continue;
-
-            struct sockaddr_storage peer;
-            int plen = (int)sizeof peer;
-            SRTSOCKET conn = srt_accept(srv, (struct sockaddr *)&peer, &plen);
-            if (conn == SRT_INVALID_SOCK) {
-                /* The caller left while it was queued, with nothing unread. */
-                if (srt_getlasterror(NULL) != SRT_EASYNCRCV) listener_failed("srt_accept");
-                continue;
-            }
-            if (!ready_for_session(conn, &peer)) {
-                srt_close(conn);
-                continue;
-            }
-            session_spawn(conn, target, hook, &peer);
+        if (conn == SRT_INVALID_SOCK) continue;
+        if (!ready_for_session(conn, &peer)) {
+            srt_close(conn);
+            continue;
         }
+        session_spawn(conn, target, hook, &peer);
     }
 }
 
@@ -196,13 +135,12 @@ static void accept_loop(SRTSOCKET srv, int ep, const output_target_t *target,
  * listener so no session starts, wait for the reader thread, which closes the readers
  * and their listener (sessions may still be sending), close every session's sockets and
  * wait for the session threads, then join the status thread, release libsrt and count the
- * log lines that were left out. ep is -1 when no epoll was created, and serving is 0 when
- * the reader thread did not start. Every way out of main after the listener is open goes
- * through here, so the order is written once. */
-static void shutdown_relay(SRTSOCKET srv, int ep, int serving) {
+ * log lines that were left out. serving is 0 when the reader thread did not start. Every
+ * way out of main after the listener is open goes through here, so the order is written
+ * once. */
+static void shutdown_relay(srt_listener_t *port, int serving) {
     relay_request_stop();
-    if (ep >= 0) srt_epoll_release(ep);
-    srt_close(srv);
+    srt_listener_close(port);
     if (serving) reader_server_join();
     tracker_close_all();
     tracker_wait_all();
@@ -265,15 +203,15 @@ int main(int argc, char *argv[]) {
      * host it runs on. */
     srt_log_install();
 
-    SRTSOCKET srv = open_listener(cfg.in_host, cfg.in_port, &cfg.in_srt);
-    if (srv == SRT_INVALID_SOCK) {
+    srt_listener_t port;
+    if (open_publisher_port(&port, &cfg) != 0) {
         srt_cleanup();
         return 1;
     }
 
     if (serving) {
         if (reader_server_start(cfg.reader_port) != 0) {
-            shutdown_relay(srv, -1, 0); /* 0: there is no reader thread to wait for */
+            shutdown_relay(&port, 0); /* 0: there is no reader thread to wait for */
             return 1;
         }
         relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d), serving readers on "
@@ -286,23 +224,8 @@ int main(int argc, char *argv[]) {
 
     status_server_start(cfg.status_port, started_at_ms, serving);
 
-    int ep = srt_epoll_create();
-    if (ep < 0) {
-        set_last_errorf("srt_epoll_create: %s", srt_getlasterror_str());
-        relay_logf("srt_epoll_create: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, -1, serving);
-        return 1;
-    }
-    int ep_events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
-    if (srt_epoll_add_usock(ep, srv, &ep_events) == SRT_ERROR) {
-        set_last_errorf("srt_epoll_add_usock: %s", srt_getlasterror_str());
-        relay_logf("srt_epoll_add_usock: %s\n", srt_getlasterror_str());
-        shutdown_relay(srv, ep, serving);
-        return 1;
-    }
+    accept_loop(&port, serving ? NULL : &target, &hook);
 
-    accept_loop(srv, ep, serving ? NULL : &target, &hook);
-
-    shutdown_relay(srv, ep, serving);
+    shutdown_relay(&port, serving);
     return 0;
 }

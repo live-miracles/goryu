@@ -14,6 +14,7 @@
 #include "readers.h"
 #include "relay_common.h"
 #include "runtime.h"
+#include "srt_listener.h"
 #include "srt_log.h"
 #include "srt_opts.h"
 #include "stream_state.h"
@@ -25,10 +26,8 @@
  * twice a second, and it bounds how late a limit is noticed and how long shutdown waits. */
 #define READER_TICK_MS 500
 
-static SRTSOCKET g_listener = SRT_INVALID_SOCK;
-static int g_epoll = -1;
+static srt_listener_t g_port;
 static pthread_t g_thread;
-/* An error that stays comes back ten times a second. */
 static log_limit_t g_error_log = LOG_LIMIT("Reader port error", 3, 60000);
 
 /* ---- one reader's socket ---- */
@@ -76,8 +75,10 @@ static const reader_transport_t srt_reader_transport = {
 /* ---- the listener ---- */
 
 /* Accepted sockets inherit these. */
-static int set_listener_options(SRTSOCKET sock, char *err, size_t err_sz) {
+static int set_reader_options(SRTSOCKET sock, const void *ctx, char *err, size_t err_sz) {
+    (void)ctx;
     const SRT_TRANSTYPE live = SRTT_LIVE;
+    const int on = 1;
     const int off = 0;
     /* A publisher may send packets of up to 1456 bytes, more than libsrt's default of 1316
      * lets through. */
@@ -94,9 +95,10 @@ static int set_listener_options(SRTSOCKET sock, char *err, size_t err_sz) {
             0 ||
         set_srt_flag(sock, SRTO_RCVBUF, "rcvbuf", &window_bytes, sizeof window_bytes, err,
                      err_sz) != 0 ||
-        /* No send, close or accept may block. */
-        set_srt_flag(sock, SRTO_SNDSYN, "sndsyn", &off, sizeof off, err, err_sz) != 0 ||
-        set_srt_flag(sock, SRTO_RCVSYN, "rcvsyn", &off, sizeof off, err, err_sz) != 0) {
+        /* So that reader_listen_hook sees a group and refuses it. */
+        set_srt_flag(sock, SRTO_GROUPCONNECT, "groupconnect", &on, sizeof on, err, err_sz) != 0 ||
+        /* No send or close may block. */
+        set_srt_flag(sock, SRTO_SNDSYN, "sndsyn", &off, sizeof off, err, err_sz) != 0) {
         return -1;
     }
     return 0;
@@ -116,85 +118,26 @@ static int reader_listen_hook(void *opaque, SRTSOCKET ns, int hsversion,
     return -1;
 }
 
-static int fail(const char *op) {
-    set_last_errorf("reader port: %s: %s", op, srt_getlasterror_str());
-    relay_logf("reader port: %s: %s\n", op, srt_getlasterror_str());
-    return -1;
-}
-
-/* The same for the running thread, which goes on after a pause so that an error that stays does
- * not turn its loop into a busy one. */
-static void thread_failed(const char *op) {
-    const char *reason = srt_getlasterror_str();
-    set_last_errorf("reader port: %s: %s", op, reason);
-    if (log_limit_allow(&g_error_log)) relay_logf("reader port: %s: %s\n", op, reason);
-    sleep_ms(100);
-}
-
-static int open_listener(int port) {
-    g_listener = srt_create_socket();
-    if (g_listener == SRT_INVALID_SOCK) return fail("srt_create_socket");
-
-    char opt_error[256];
-    if (set_listener_options(g_listener, opt_error, sizeof opt_error) != 0) {
-        set_last_errorf("reader port: %s", opt_error);
-        relay_logf("reader port: %s\n", opt_error);
-        return -1;
-    }
-    /* Loopback is the only thing that keeps strangers from watching a stream. */
-    struct sockaddr_in sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sin_family = AF_INET;
-    sa.sin_port = htons((uint16_t)port);
-    sa.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (srt_bind(g_listener, (struct sockaddr *)&sa, sizeof sa) == SRT_ERROR)
-        return fail("srt_bind");
-    /* A reader that sends a passphrase is refused in the handshake; this logs it, as on the
-     * publishers' port. Without it the relay still works. */
-    if (srt_listen_callback(g_listener, reader_listen_hook, NULL) == SRT_ERROR) {
-        set_last_errorf("reader port: srt_listen_callback: %s", srt_getlasterror_str());
-        relay_logf("reader port: srt_listen_callback: %s (rejected handshakes will not be "
-                   "logged)\n",
-                   srt_getlasterror_str());
-    } else {
-        /* Only with the hook there to refuse them. */
-        const int on = 1;
-        if (set_srt_flag(g_listener, SRTO_GROUPCONNECT, "groupconnect", &on, sizeof on, opt_error,
-                         sizeof opt_error) != 0) {
-            set_last_errorf("reader port: %s", opt_error);
-            relay_logf("reader port: %s\n", opt_error);
-            return -1;
-        }
-    }
-    if (srt_listen(g_listener, READER_BACKLOG) == SRT_ERROR) return fail("srt_listen");
-
-    g_epoll = srt_epoll_create();
-    if (g_epoll < 0) return fail("srt_epoll_create");
-    int events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
-    if (srt_epoll_add_usock(g_epoll, g_listener, &events) == SRT_ERROR)
-        return fail("srt_epoll_add_usock");
-    return 0;
-}
-
-static void close_listener(void) {
-    if (g_epoll >= 0) srt_epoll_release(g_epoll);
-    if (g_listener != SRT_INVALID_SOCK) srt_close(g_listener);
-    g_epoll = -1;
-    g_listener = SRT_INVALID_SOCK;
+static int open_reader_port(int port) {
+    const srt_listener_spec_t spec = {
+        .error_prefix = "reader port: ",
+        .option_prefix = "reader port: ",
+        .bind_op = "srt_bind",
+        /* Loopback is the only thing that keeps strangers from watching a stream. */
+        .addr = {.sin_family = AF_INET,
+                 .sin_port = htons((uint16_t)port),
+                 .sin_addr.s_addr = htonl(INADDR_LOOPBACK)},
+        .backlog = READER_BACKLOG,
+        .set_options = set_reader_options,
+        .handshake_hook = reader_listen_hook,
+        .error_log = &g_error_log,
+    };
+    return srt_listener_open(&g_port, &spec);
 }
 
 /* ---- the thread ---- */
 
-static void accept_reader(void) {
-    struct sockaddr_storage peer;
-    int peer_len = (int)sizeof peer;
-    SRTSOCKET sock = srt_accept(g_listener, (struct sockaddr *)&peer, &peer_len);
-    if (sock == SRT_INVALID_SOCK) {
-        /* A caller that gave up while it was queued leaves nothing to accept. */
-        if (srt_getlasterror(NULL) == SRT_EASYNCRCV) return;
-        thread_failed("srt_accept");
-        return;
-    }
+static void add_reader(SRTSOCKET sock, const struct sockaddr_storage *peer) {
     char streamid[STREAMID_MAX + 1];
     /* libsrt refuses a buffer without room for the terminator too. */
     int len = (int)sizeof streamid;
@@ -202,7 +145,7 @@ static void accept_reader(void) {
     streamid[len] = '\0';
     char ip[INET6_ADDRSTRLEN];
     int port;
-    format_leg_addr(&peer, ip, sizeof ip, &port);
+    format_leg_addr(peer, ip, sizeof ip, &port);
     readers_add(sock, streamid, ip, port);
 }
 
@@ -210,30 +153,26 @@ static void *reader_main(void *arg) {
     (void)arg;
     long long next_tick = now_ms() + READER_TICK_MS;
     while (relay_running()) {
-        SRT_EPOLL_EVENT event;
+        struct sockaddr_storage peer;
         long long left = next_tick - now_ms();
-        int n = srt_epoll_uwait(g_epoll, &event, 1, left > 0 ? left : 0);
-        if (n > 0) accept_reader();
-        if (n < 0) thread_failed("srt_epoll_uwait");
+        SRTSOCKET sock = srt_listener_accept(&g_port, left > 0 ? left : 0, &peer);
+        if (sock != SRT_INVALID_SOCK) add_reader(sock, &peer);
         if (now_ms() < next_tick) continue;
         readers_tick();
         next_tick = now_ms() + READER_TICK_MS;
     }
-    close_listener();
+    srt_listener_close(&g_port);
     readers_close_all();
     return NULL;
 }
 
 int reader_server_start(int port) {
     readers_init(&srt_reader_transport);
-    if (open_listener(port) != 0) {
-        close_listener();
-        return -1;
-    }
+    if (open_reader_port(port) != 0) return -1;
     if (pthread_create(&g_thread, NULL, reader_main, NULL) != 0) {
         set_last_errorf("pthread_create(readers) failed");
         relay_logf("pthread_create(readers) failed\n");
-        close_listener();
+        srt_listener_close(&g_port);
         return -1;
     }
     return 0;
