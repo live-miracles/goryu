@@ -87,7 +87,7 @@ look for when you run one by hand. Compare against
   about 3 s. Start the downstream later and `outputConnected` turns true with
   `retryFailures` back at 0.
 - **Duplicate publisher**: with one publisher active, start a second with the same
-  `streamid`. After up to 5 s the log has
+  `streamid`. After up to 6 s the log has
   `Duplicate publisher rejected for active streamid=...`; the first keeps running.
 - **Stale takeover**: needs a publisher whose SRT connection is alive but sends
   nothing for 5 s, then a second one. **`kill -STOP` on the first ffmpeg does not

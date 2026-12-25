@@ -20,8 +20,10 @@
 
 /* A second publisher on an active streamid waits this long for the holder to end or
  * go stale; a holder whose input has been silent for DUPLICATE_TAKEOVER_STALE_MS is
- * closed and replaced, otherwise the newcomer is rejected (ADR 0005). */
-#define DUPLICATE_TAKEOVER_WAIT_MS 5000
+ * closed and replaced, otherwise the newcomer is rejected (ADR 0005). The wait is the longer
+ * one: with the two equal, an encoder that crashed and reconnected within a second was
+ * rejected, because its old session went stale just as the wait ended. */
+#define DUPLICATE_TAKEOVER_WAIT_MS 6000
 #define DUPLICATE_TAKEOVER_STALE_MS 5000
 
 /* A streamid for a log line or message; an empty one has no stream. */

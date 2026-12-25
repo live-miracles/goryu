@@ -35,16 +35,24 @@ exits with status 1.
 | `publish_hook` | Optional. An `http://` URL that Goryu asks about every new publisher, and again before a downstream reconnect; see [Publish hook](#publish-hook). `""` or left out: no check |
 | `reader_port` | Optional. Serve the streams to SRT readers on this UDP port of `127.0.0.1` instead of forwarding them; see [Serving readers](#serving-readers) |
 
+With `0.0.0.0` on a host that has several addresses, encoders must use the one the host
+answers from (the source address of its route to the encoder). libsrt replies from that address
+whichever one was called, and the caller ignores the reply, so the connection times out. Legs of
+one bond aimed at different addresses of the server have the same problem.
+
 The first six fields are required, except that `reader_port` replaces `output_host` and
 `output_port`. The ports
 must be whole numbers from 1 to 65535, each passphrase must be empty or 10 to 79
-characters and `publish_hook` must be empty or an `http://` URL whose host resolves.
+characters and `publish_hook` must be empty or an `http://` URL.
 Anything else makes
 Goryu exit at startup with `Bad config file <path>: <reason>` and a non-zero
 status, where the reason names the key or the byte where the file stopped making
 sense (never a value). The file is a flat JSON object read by a small scanner
 ([why](../adr/0012-goryu-json-is-read-by-a-strict-scanner.md)), so keep it to these
 keys and no comments:
+
+A host name that does not resolve stops Goryu too, with `getaddrinfo failed for output
+<host>:<port>: <reason>` (or `publish_hook`, or `input`).
 
 - A duplicate key, a nested object or array, a missing or trailing comma, or text
   after the closing brace is refused.
@@ -96,7 +104,10 @@ ffmpeg -i "srt://127.0.0.1:10008?mode=caller&transtype=live&streamid=camera1/mai
   that names the keys.
 - [100 readers on one stream](../3-operations/1-reliability.md#how-many-readers) is what is
   tested.
-- The latency is libsrt's 120 ms, or more if the reader asks for more.
+- The streamids are compared byte for byte. A reader of `#!::r=live/cam,m=publish` sends exactly
+  that: with `m=request` it waits for a publisher that never comes.
+- The latency between Goryu and a reader is what the reader asks for (`SRTO_LATENCY`), and 120 ms,
+  libsrt's default, if it asks for nothing.
 - The status API [lists the readers](../4-reference/1-status-api.md#serve-mode).
 
 [ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md) has the reasons.

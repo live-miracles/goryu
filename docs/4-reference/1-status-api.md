@@ -1,6 +1,6 @@
 # Status API
 
-Goryu serves a JSON snapshot of every active or recently active stream on
+Goryu serves a JSON snapshot of every stream that has a publisher on
 `127.0.0.1:<status_port>`. The port is loopback only and is not reachable from
 other hosts. Any request returns the snapshot. The field names, their order and when each
 is `null` are pinned by `tests/unit/test_status_json.c`, because Bunryu mirrors them:
@@ -23,13 +23,14 @@ Top-level fields:
 - `pid`, `startedAtMs`, `updatedAtMs`: process identity and snapshot timing
 - `lastError`: the most recent process-level error, if any
 - `activeStreamIds`: streamids with a currently connected input
-- `streamStates`: one entry per known stream (see below); entries can briefly
-  outlive `activeStreamIds` while a session is tearing down
+- `streamStates`: one entry per stream in `activeStreamIds` (see below). It goes when its session
+  ends. A publisher without a streamid is forwarded but not listed
 - `waitingReaders`: only in [serve mode](#serve-mode)
 
 Each `streamStates[]` entry:
 
-- `streamId`, `inputActive`, `outputConnected`
+- `streamId`, `inputActive` (always `true`: a stream without a publisher has no entry),
+  `outputConnected`
 - `retryFailures`: failed downstream attempts (connect or send) since the downstream
   last stayed connected for 10 s; it can be above 0 while `outputConnected` is `true`
 - `forwardedPackets`, `forwardedBytes`, `lastPacketAt`, `lastInputPacketAt`:

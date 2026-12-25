@@ -181,6 +181,8 @@ static void test_a_reader_that_keeps_dropping_is_closed_after_10_s(void) {
     add(1, "cam");
     add(2, "cam");
     readers_feed_begin(&g_a, 0, "cam");
+    say(&g_a, "p1");
+    say(&g_a, "p2");
     int closed_after = 0;
     for (int s = 1; s <= 20 && !closed_after; ++s) {
         g_dropped[1] += 50;
@@ -189,6 +191,7 @@ static void test_a_reader_that_keeps_dropping_is_closed_after_10_s(void) {
     }
     CHECK(closed_after >= 10 && closed_after <= 12);
     CHECK(logged("Reader closed peer=127.0.0.1:40001 reason=too_slow"));
+    CHECK(logged("packets_queued=2 packets_dropped=") == 1);
     CHECK(!g_closed[2]);
 }
 

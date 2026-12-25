@@ -7,12 +7,13 @@ serves readers.
 ## Threads
 
 - **Main (accept loop).** Polls the listener with `srt_epoll_uwait`. Each
-  accepted connection, whether the first leg of a new group or a later leg
-  joining an existing group in the background, spawns a session thread tracked
-  in a fixed-size session table (256 entries). A publisher that left while it was queued gets no
+  accepted connection, a plain one or a group when its first leg connects, spawns a session
+  thread tracked in a fixed-size session table (256 entries). A later leg joins its group
+  inside libsrt and starts no session. A publisher that left while it was queued gets no
   session, so it cannot claim a streamid: `Publisher left before it was accepted peer=...`.
 - **Session threads.** One per accepted stream. Each reads the deduplicated
-  payload off the group socket with `srt_recvmsg2`, writes it downstream, or to each of its
+  payload off the group socket with `srt_recvmsg2` (which blocks for a plain input, while a group
+  is waited on with an epoll: `srt_input.c` says why), writes it downstream, or to each of its
   readers, with `srt_sendmsg2`, and samples SRT statistics (below).
 - **Status HTTP thread.** Serves the [status API](1-status-api.md), one client at a time with a 2 s limit for each, on a
   loopback-only port.
