@@ -17,11 +17,15 @@
 
 /* ---- the scripted transport ---- */
 
+#define EPOLL 7
+
 static char g_conn_streamid[1024]; /* what the publisher set on the connection */
 static int g_conn_bonded;
 static char g_timeout_error[256];
 static int g_timeout_asked_ms;
 static int g_is_connected;
+static char g_epoll_error[256];
+static int g_open_epolls;
 static input_result_t g_recv_result;
 static int g_recv_len;
 static char g_recv_reason[256];
@@ -33,6 +37,15 @@ static void fake_open(SRTSOCKET conn, int recv_timeout_ms, input_info_t *info) {
     snprintf(info->streamid, sizeof info->streamid, "%s", g_conn_streamid);
     info->bonded = g_conn_bonded;
     snprintf(info->timeout_error, sizeof info->timeout_error, "%s", g_timeout_error);
+    snprintf(info->epoll_error, sizeof info->epoll_error, "%s", g_epoll_error);
+    if (info->bonded && !g_epoll_error[0]) {
+        info->epoll = EPOLL;
+        ++g_open_epolls;
+    }
+}
+
+static void fake_close(int epoll) {
+    if (epoll >= 0) --g_open_epolls;
 }
 
 static int fake_connected(SRTSOCKET conn) {
@@ -40,9 +53,10 @@ static int fake_connected(SRTSOCKET conn) {
     return g_is_connected;
 }
 
-static input_result_t fake_recv(SRTSOCKET conn, char *buf, int cap, int *len, char *reason,
-                                size_t reason_sz) {
+static input_result_t fake_recv(SRTSOCKET conn, int epoll, char *buf, int cap, int *len,
+                                char *reason, size_t reason_sz) {
     (void)conn;
+    CHECK(epoll == (g_conn_bonded && !g_epoll_error[0] ? EPOLL : -1));
     ++g_recvs;
     if (g_recv_result == INPUT_DATA) {
         memset(buf, 'x', (size_t)g_recv_len < (size_t)cap ? (size_t)g_recv_len : (size_t)cap);
@@ -57,6 +71,7 @@ static const input_transport_t g_fake = {
     .open = fake_open,
     .connected = fake_connected,
     .recv = fake_recv,
+    .close = fake_close,
 };
 
 /* ---- the harness ---- */
@@ -82,6 +97,8 @@ static void start(const char *conn_streamid, int bonded) {
     snprintf(g_conn_streamid, sizeof g_conn_streamid, "%s", conn_streamid);
     g_conn_bonded = bonded;
     g_timeout_error[0] = '\0';
+    g_epoll_error[0] = '\0';
+    g_open_epolls = 0;
     g_timeout_asked_ms = 0;
     g_is_connected = 1;
     g_recv_result = INPUT_IDLE;
@@ -96,6 +113,8 @@ static void start(const char *conn_streamid, int bonded) {
 }
 
 static void finish(void) {
+    input_close(&g_in);
+    CHECK(g_open_epolls == 0);
     tracker_release(g_slot, 10);
 }
 
@@ -142,6 +161,27 @@ static void test_a_refused_receive_timeout_is_logged_and_tolerated(void) {
     g_recv_result = INPUT_IDLE;
     CHECK(input_recv(&g_in, buf, sizeof buf, &len) == INPUT_IDLE);
     tracker_release(g_slot, 10);
+}
+
+/* Without its epoll a bonded input still receives, with a line that says so. */
+static void test_a_missing_epoll_is_logged_and_tolerated(void) {
+    start("camera1/main", 1);
+    CHECK(g_open_epolls == 1);
+    CHECK(!logged("No epoll"));
+    finish();
+
+    g_log_count = 0;
+    snprintf(g_epoll_error, sizeof g_epoll_error, "fake epoll refused");
+    g_slot = tracker_register(10);
+    input_open(&g_in, &g_fake, 10, g_slot, "10.0.1.20", 40000);
+    CHECK(logged("No epoll for bonded peer=10.0.1.20:40000, its receive will block: "
+                 "fake epoll refused") == 1);
+    char buf[16];
+    int len = 0;
+    g_recv_result = INPUT_DATA;
+    g_recv_len = 7;
+    CHECK(input_recv(&g_in, buf, sizeof buf, &len) == INPUT_DATA);
+    finish();
 }
 
 /* ---- receiving ---- */
@@ -298,6 +338,7 @@ int main(void) {
     test_open_reports_a_bonded_group();
     test_open_without_any_streamid_has_no_stream();
     test_a_refused_receive_timeout_is_logged_and_tolerated();
+    test_a_missing_epoll_is_logged_and_tolerated();
     test_data_is_returned_with_its_length();
     test_idle_and_closed_are_not_errors();
     test_a_failed_receive_is_recorded_everywhere();

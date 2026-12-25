@@ -993,6 +993,28 @@ scenario_bonded_backup() {
     check "and is still connected" field_is demo/bk .outputConnected true
 }
 
+# What the main leg brought is still in the latency buffer when it closes. libsrt's blocking
+# receive skips a closed leg, and it spun until libsrt had removed the leg, so those packets were
+# lost and, with nothing more to receive, a core was busy for a minute.
+scenario_bonded_leg_closes() {
+    ports 86
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers moving demo/moving
+    start_readers quiet demo/quiet
+    local backup=(--type backup --locals 127.0.0.1,127.0.0.2 --weights 10,1 --latency 1000 --drop-leg 0 --drop-after 2)
+    NUMBERED_RATE=4000 start_numbered bonded demo/moving 4000 "${backup[@]}" --hold 2
+    check "the backup group sends on after its main leg closed" exited_within "$PUB_PID" 40
+    check "no packet is lost with the leg" readers_are moving "$WHOLE and .messages == 4000"
+    # The leg closes just after the last message, and nothing follows.
+    NUMBERED_RATE=4000 start_numbered bonded demo/quiet 1345 "${backup[@]}" --hold 30
+    check "the group goes quiet as its main leg closes" wait_for 10 log_has "Bonded leg left streamid=demo/quiet" "$WORK/g.log"
+    check "without costing a core" stays_calm "$GPID"
+    check "what the leg had brought still arrives" readers_are quiet "$WHOLE and .messages == 1345"
+    check "and the silent publisher is closed in time" wait_for 14 log_has \
+        "Connection closed .*streamid=demo/quiet reason=input_silent" "$WORK/g.log"
+}
+
 scenario_bonded_flap() {
     ports 19
     write_config "$WORK/c.json" ""
@@ -2180,7 +2202,7 @@ scenario_bonded_link_late() {
 # --- run --------------------------------------------------------------------
 
 ALL=(cli bad_config unknown_key output_passphrase forward large_packets bonded_large_packets downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
-    status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
+    status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_leg_closes bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered

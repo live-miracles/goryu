@@ -19,13 +19,19 @@ void input_open(input_t *in, const input_transport_t *transport, SRTSOCKET conn,
 
     input_info_t info;
     memset(&info, 0, sizeof info);
+    info.epoll = -1;
     transport->open(conn, INPUT_RECV_TIMEOUT_MS, &info);
     in->bonded = info.bonded;
+    in->epoll = info.epoll;
     snprintf(in->streamid, sizeof in->streamid, "%s", info.streamid);
 
     if (info.timeout_error[0]) {
         relay_logf("SRTO_RCVTIMEO rejected for peer=%s:%d: %s\n", in->peer_ip, in->peer_port,
                    info.timeout_error);
+    }
+    if (info.epoll_error[0]) {
+        relay_logf("No epoll for bonded peer=%s:%d, its receive will block: %s\n", in->peer_ip,
+                   in->peer_port, info.epoll_error);
     }
     relay_logf("Accepted %s SRT source peer=%s:%d streamid=%s\n", in->bonded ? "bonded" : "plain",
                in->peer_ip, in->peer_port, streamid_or_empty(in->streamid));
@@ -42,7 +48,8 @@ input_result_t input_recv(input_t *in, char *buf, int cap, int *len) {
     }
     char reason[256];
     reason[0] = '\0';
-    input_result_t result = in->transport->recv(in->conn, buf, cap, len, reason, sizeof reason);
+    input_result_t result =
+        in->transport->recv(in->conn, in->epoll, buf, cap, len, reason, sizeof reason);
     if (result == INPUT_FAILED) {
         const char *op = in->transport->recv_op;
         set_last_errorf("%s: %s", op, reason);
@@ -57,4 +64,9 @@ input_result_t input_recv(input_t *in, char *buf, int cap, int *len) {
         return INPUT_SILENT;
     }
     return result;
+}
+
+void input_close(input_t *in) {
+    in->transport->close(in->epoll);
+    in->epoll = -1;
 }

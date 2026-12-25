@@ -215,7 +215,7 @@ by the length of the step or make a flowing stream look stale. The timestamps in
 [status API](../4-reference/1-status-api.md) (`startedAtMs`, `updatedAtMs`,
 `lastPacketAt` and the like) are wall clock, so they do step with it.
 
-Each session wakes from its receive every 100 ms (`SRTO_RCVTIMEO`) even
+Each session wakes from waiting for its input every 100 ms even
 when the encoder sends nothing, then re-checks whether it was closed. Up to v3.2.1
 it blocked until data arrived, and that made takeover impossible for a **bonded**
 encoder: libsrt defers `srt_close()` on a group while another thread is receiving
@@ -226,12 +226,20 @@ connected and sends nothing). A plain socket was not affected. The wake-up also
 refreshes the stream's counters, so a silent stream still shows legs joining and
 leaving in the status API.
 
-The timeout also bounds a stall on a **bonded** input. libsrt 1.5.6 can miss that a
-group's next packet is due, and then looks again only when another packet arrives or
+That limit also bounds a stall on a **bonded** input. libsrt 1.5.6 can miss that a
+group's next packet is due, and then says so only when another packet arrives or
 the receive is called again. While an encoder sends, that takes milliseconds. When it
-pauses or stops, up to its latency's worth of packets can wait for the timeout, about
+pauses or stops, up to its latency's worth of packets can wait for it, about
 100 ms. With the 1000 ms of v3.8.0 and earlier they came a second late, or were lost if
 the encoder disconnected first. A plain input is not affected.
+
+When a leg of a bonded input **closes**, Goryu still reads what that leg had brought, so a
+main/backup group loses nothing when its main leg closes. Those packets come in steps of up to
+100 ms, as above. Up to v4.0.0 they were lost, up to a second of them at 1000 ms of latency, and
+the session used a whole core until libsrt had removed the leg: about 2 s, or a minute if the
+encoder fell silent at that moment. The cause is libsrt's blocking receive, which skips a closed
+leg yet is woken by it over and over. So Goryu receives from a group without blocking and waits
+on an epoll of its own.
 
 ## Log volume
 
