@@ -27,9 +27,14 @@ static void read_streamid(SRTSOCKET conn, char *sid, size_t sid_sz) {
  * read: for about 2 s after any leg closed, and for a minute when packets were left in that leg.
  * Those were lost as well, because the blocking receive does not read a closed leg: a main/backup
  * group lost its latency's worth of packets when its main leg closed. The non-blocking receive
- * does not wait there, and reads them. */
+ * does not wait there, and reads them.
+ *
+ * The epoll watches for packets only, not for errors. libsrt marks a group that has no leg left
+ * with an error, and never takes the mark back when another leg joins (group.cpp,
+ * updateFailedLink), so waiting for it would return at once from then on. It sets the packet mark
+ * too, which the next receive clears, so nothing is missed. */
 static int open_epoll(SRTSOCKET group, char *err, size_t err_sz) {
-    const int events = SRT_EPOLL_IN | SRT_EPOLL_ERR;
+    const int events = SRT_EPOLL_IN;
     const int off = 0;
     int epoll = srt_epoll_create();
     if (epoll >= 0 && srt_epoll_add_usock(epoll, group, &events) != SRT_ERROR &&
