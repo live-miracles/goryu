@@ -7,8 +7,14 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "parse_number.h"
-#include "srt_settings.h"
+/* What the file says. A key whose value is used as it stands is written into cfg; the
+ * others are checked first. */
+typedef struct file_values {
+    relay_config_t cfg;
+    char passphrase[256];
+    char output_passphrase[256];
+    char publish_hook[1024];
+} file_values_t;
 
 /* fmt must contain exactly one %s. */
 static void set_err(char *err, size_t err_sz, const char *fmt, const char *arg) {
@@ -16,8 +22,26 @@ static void set_err(char *err, size_t err_sz, const char *fmt, const char *arg) 
     snprintf(err, err_sz, fmt, arg);
 }
 
-int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
-                   size_t path_sz) {
+/* The number that the first len bytes of text are, or -1 unless they are all digits, at
+ * least one, and the number is at most max. */
+static int parse_number(const char *text, size_t len, int max) {
+    if (len == 0) return -1;
+    long long v = 0;
+    for (size_t i = 0; i < len; ++i) {
+        if (text[i] < '0' || text[i] > '9') return -1;
+        v = v * 10 + (text[i] - '0');
+        if (v > max) return -1;
+    }
+    return (int)v;
+}
+
+/* Splits http://host[:port][/path][?query]. The port defaults to 80 and `path` gets the
+ * request target, query included ("/" when there is none). Returns -1 for anything else:
+ * another scheme, userinfo, an IPv6 literal (the relay resolves IPv4 only), a fragment, a
+ * space or a byte that is not printable ASCII (it goes into a request line as it is), or a
+ * part that does not fit. */
+static int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
+                          size_t path_sz) {
     static const char scheme[] = "http://";
     for (const char *c = url; *c; ++c) {
         if (*c <= 0x20 || *c >= 0x7f || *c == '#') return -1;
@@ -42,6 +66,20 @@ int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char 
 
     int n = snprintf(path, path_sz, "%s%s", *p == '/' ? "" : "/", p);
     return n > 0 && (size_t)n < path_sz ? 0 : -1;
+}
+
+/* Returns 0 for an empty passphrase or one that libsrt accepts. Otherwise -1, with a message
+ * that names the key and states the length, never the passphrase. */
+static int check_passphrase(const char *key, const char *passphrase, char *err, size_t err_sz) {
+    size_t len = strlen(passphrase);
+    if (len == 0) return 0;
+    if (len >= PASSPHRASE_MIN_LEN && len <= PASSPHRASE_MAX_LEN) return 0;
+    if (err && err_sz > 0) {
+        snprintf(err, err_sz,
+                 "\"%s\" must be %d to %d characters (got %zu); use \"\" to disable encryption",
+                 key, PASSPHRASE_MIN_LEN, PASSPHRASE_MAX_LEN, len);
+    }
+    return -1;
 }
 
 static const char *skip_ws(const char *p) {
@@ -129,26 +167,26 @@ typedef struct known_key {
     key_need_t need; /* FORWARDING: required unless the relay serves (reader_port) */
     const char *name;
     int is_int;
-    size_t offset; /* of the field in file_config_t */
+    size_t offset; /* of the field in file_values_t */
     size_t size;   /* of a string field */
 } known_key_t;
 
-#define STRING_KEY(field)                                                                          \
-    #field, 0, offsetof(file_config_t, field), sizeof(((file_config_t *)0)->field)
-#define INT_KEY(field) #field, 1, offsetof(file_config_t, field), 0
+#define STRING_KEY(name, field)                                                                    \
+    name, 0, offsetof(file_values_t, field), sizeof(((file_values_t *)0)->field)
+#define INT_KEY(name, field) name, 1, offsetof(file_values_t, field), 0
 
 /* In the order they are checked, so the first problem reported is the first key's. */
 enum { OUTPUT_HOST_KEY = 2, OUTPUT_PORT_KEY = 3, OUTPUT_PASSPHRASE_KEY = 6, READER_PORT_KEY = 8 };
 static const known_key_t KNOWN_KEYS[] = {
-    {REQUIRED, STRING_KEY(input_host)},
-    {REQUIRED, INT_KEY(input_port)},
-    [OUTPUT_HOST_KEY] = {FORWARDING, STRING_KEY(output_host)},
-    [OUTPUT_PORT_KEY] = {FORWARDING, INT_KEY(output_port)},
-    {REQUIRED, INT_KEY(status_port)},
-    {REQUIRED, STRING_KEY(passphrase)},
-    [OUTPUT_PASSPHRASE_KEY] = {OPTIONAL, STRING_KEY(output_passphrase)},
-    {OPTIONAL, STRING_KEY(publish_hook)},
-    [READER_PORT_KEY] = {OPTIONAL, INT_KEY(reader_port)},
+    {REQUIRED, STRING_KEY("input_host", cfg.in_host)},
+    {REQUIRED, INT_KEY("input_port", cfg.in_port)},
+    [OUTPUT_HOST_KEY] = {FORWARDING, STRING_KEY("output_host", cfg.out_host)},
+    [OUTPUT_PORT_KEY] = {FORWARDING, INT_KEY("output_port", cfg.out_port)},
+    {REQUIRED, INT_KEY("status_port", cfg.status_port)},
+    {REQUIRED, STRING_KEY("passphrase", passphrase)},
+    [OUTPUT_PASSPHRASE_KEY] = {OPTIONAL, STRING_KEY("output_passphrase", output_passphrase)},
+    {OPTIONAL, STRING_KEY("publish_hook", publish_hook)},
+    [READER_PORT_KEY] = {OPTIONAL, INT_KEY("reader_port", cfg.reader_port)},
 };
 #define KNOWN_KEY_COUNT (sizeof KNOWN_KEYS / sizeof KNOWN_KEYS[0])
 
@@ -162,7 +200,7 @@ static int syntax_error(char *err, size_t err_sz, const char *json, const char *
 
 /* Keeps the first unknown key's name for the warning, cut to fit and with anything
  * that is not printable ASCII replaced, because it is written to the log. */
-static void note_unknown_key(file_config_t *cfg, const char *name) {
+static void note_unknown_key(relay_config_t *cfg, const char *name) {
     if (cfg->unknown_key_count++ > 0) return;
     size_t n = 0;
     for (; name[n] && n + 1 < sizeof cfg->unknown_key; ++n) {
@@ -172,10 +210,10 @@ static void note_unknown_key(file_config_t *cfg, const char *name) {
     cfg->unknown_key[n] = '\0';
 }
 
-/* Reads the object into cfg. seen[i] and usable[i] say, for each known key, that it
+/* Reads the object into v. seen[i] and usable[i] say, for each known key, that it
  * appeared and that its value has the right type and fits. A value of the wrong
- * type is not a syntax error: parse_config_json reports it by key name. */
-static int scan_config(const char *json, file_config_t *cfg, int *seen, int *usable, char *err,
+ * type is not a syntax error: read_config reports it by key name. */
+static int scan_config(const char *json, file_values_t *v, int *seen, int *usable, char *err,
                        size_t err_sz) {
     /* A UTF-8 byte order mark, which some Windows editors put at the start of a file,
      * is not part of the object. */
@@ -205,14 +243,14 @@ static int scan_config(const char *json, file_config_t *cfg, int *seen, int *usa
         p = skip_ws(p + 1);
 
         if (idx < 0) {
-            note_unknown_key(cfg, name);
+            note_unknown_key(&v->cfg, name);
         } else if (seen[idx]) {
             set_err(err, err_sz, "duplicate \"%s\"", KNOWN_KEYS[idx].name);
             return -1;
         } else {
             seen[idx] = 1;
         }
-        char *field = idx >= 0 ? (char *)cfg + KNOWN_KEYS[idx].offset : NULL;
+        char *field = idx >= 0 ? (char *)v + KNOWN_KEYS[idx].offset : NULL;
         int want_string = idx >= 0 && !KNOWN_KEYS[idx].is_int;
 
         if (*p == '{' || *p == '[') return syntax_error(err, err_sz, json, p, "nested value");
@@ -277,10 +315,17 @@ static int check_mode(const int *seen, char *err, size_t err_sz) {
     return 0;
 }
 
-static int read_config(const char *json, file_config_t *cfg, char *err, size_t err_sz) {
+/* s is all zero, and the passphrase was checked, so it fits. */
+static void set_side(srt_settings_t *s, int latency_ms, const char *passphrase) {
+    s->latency_ms = latency_ms;
+    memcpy(s->passphrase, passphrase, strnlen(passphrase, PASSPHRASE_MAX_LEN));
+}
+
+static int read_config(const char *json, file_values_t *v, char *err, size_t err_sz) {
+    relay_config_t *cfg = &v->cfg;
     int seen[KNOWN_KEY_COUNT] = {0};
     int usable[KNOWN_KEY_COUNT] = {0};
-    if (scan_config(json, cfg, seen, usable, err, err_sz) != 0) return -1;
+    if (scan_config(json, v, seen, usable, err, err_sz) != 0) return -1;
     if (check_mode(seen, err, err_sz) != 0) return -1;
     int serving = seen[READER_PORT_KEY];
 
@@ -290,7 +335,7 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
         key_need_t need = KNOWN_KEYS[i].need;
         if (!seen[i] && (need == OPTIONAL || (need == FORWARDING && serving))) continue;
         int in_range =
-            KNOWN_KEYS[i].is_int ? port_in_range(*(int *)((char *)cfg + KNOWN_KEYS[i].offset)) : 1;
+            KNOWN_KEYS[i].is_int ? port_in_range(*(int *)((char *)v + KNOWN_KEYS[i].offset)) : 1;
         if (!seen[i] || !usable[i] || !in_range) {
             set_err(err, err_sz, "missing or invalid \"%s\"", KNOWN_KEYS[i].name);
             return -1;
@@ -299,37 +344,45 @@ static int read_config(const char *json, file_config_t *cfg, char *err, size_t e
 
     /* The two listeners are separate sockets, and libsrt would let both bind the port on
      * different addresses, where the readers' would take the local publishers. */
-    if (serving && cfg->reader_port == cfg->input_port) {
+    if (serving && cfg->reader_port == cfg->in_port) {
         set_err(err, err_sz, "\"%s\" must differ from \"input_port\"",
                 KNOWN_KEYS[READER_PORT_KEY].name);
         return -1;
     }
 
     /* Present means the downstream has its own passphrase, "" included. */
-    if (seen[OUTPUT_PASSPHRASE_KEY]) {
-        cfg->output_passphrase_explicit = 1;
-    } else if (!serving) {
-        snprintf(cfg->output_passphrase, sizeof cfg->output_passphrase, "%s", cfg->passphrase);
+    if (!serving && !seen[OUTPUT_PASSPHRASE_KEY]) {
+        snprintf(v->output_passphrase, sizeof v->output_passphrase, "%s", v->passphrase);
+    }
+    if (check_passphrase("passphrase", v->passphrase, err, err_sz) != 0) return -1;
+    if (check_passphrase("output_passphrase", v->output_passphrase, err, err_sz) != 0) return -1;
+
+    cfg->in_srt.groupconnect = 1;
+    set_side(&cfg->in_srt, 240, v->passphrase);
+    if (!serving) {
+        set_side(&cfg->out_srt, 200, v->output_passphrase);
+        snprintf(cfg->out_uri_redacted, sizeof cfg->out_uri_redacted,
+                 "srt://%s:%d?mode=caller&transtype=live&latency=%d%s", cfg->out_host,
+                 cfg->out_port, cfg->out_srt.latency_ms,
+                 cfg->out_srt.passphrase[0] ? "&passphrase=<redacted>&pbkeylen=16" : "");
     }
 
-    if (check_passphrase("passphrase", cfg->passphrase, err, err_sz) != 0) return -1;
-    if (check_passphrase("output_passphrase", cfg->output_passphrase, err, err_sz) != 0) return -1;
-
-    char host[256], path[sizeof cfg->publish_hook + 1];
-    int port;
-    if (cfg->publish_hook[0] &&
-        parse_http_url(cfg->publish_hook, host, sizeof host, &port, path, sizeof path) != 0) {
+    if (v->publish_hook[0] &&
+        parse_http_url(v->publish_hook, cfg->hook_host, sizeof cfg->hook_host, &cfg->hook_port,
+                       cfg->hook_path, sizeof cfg->hook_path) != 0) {
         set_err(err, err_sz, "\"%s\" must be a plain http://host[:port]/path URL", "publish_hook");
         return -1;
     }
     return 0;
 }
 
-int parse_config_json(const char *json, file_config_t *cfg, char *err, size_t err_sz) {
-    memset(cfg, 0, sizeof *cfg);
-    int rc = read_config(json, cfg, err, err_sz);
-    if (rc != 0) memset(cfg, 0, sizeof *cfg); /* no half-read passphrase is left behind */
-    return rc;
+int relay_config_parse(const char *json, relay_config_t *cfg, char *err, size_t err_sz) {
+    file_values_t v;
+    memset(&v, 0, sizeof v);
+    memset(cfg, 0, sizeof *cfg); /* no half-read config is left behind */
+    if (read_config(json, &v, err, err_sz) != 0) return -1;
+    *cfg = v.cfg;
+    return 0;
 }
 
 /* A config is a few hundred bytes. Refuse anything that is not a regular file
@@ -362,13 +415,24 @@ static int read_file(const char *path, char **buf_out) {
     return 0;
 }
 
-int load_config_file(const char *path, file_config_t *cfg, char *err, size_t err_sz) {
-    char *json = NULL;
-    if (read_file(path, &json) != 0) {
-        set_err(err, err_sz, "cannot read %s (not a regular file, or over 64 KiB)", path);
+int relay_config_load(const char *path, relay_config_t *cfg, char *err, size_t err_sz) {
+    memset(cfg, 0, sizeof *cfg);
+    /* Not shown: it can hold a passphrase. */
+    if (strstr(path, "://")) {
+        set_err(err, err_sz, "%s", "Expected a config file, but got a URI");
         return -1;
     }
-    int rc = parse_config_json(json, cfg, err, err_sz);
-    free(json);
+    char reason[256];
+    char *json = NULL;
+    int rc = read_file(path, &json);
+    if (rc != 0) {
+        set_err(reason, sizeof reason, "cannot read %s (not a regular file, or over 64 KiB)", path);
+    } else {
+        rc = relay_config_parse(json, cfg, reason, sizeof reason);
+        free(json);
+    }
+    if (rc != 0 && err && err_sz > 0) {
+        snprintf(err, err_sz, "Bad config file %s: %s", path, reason);
+    }
     return rc;
 }

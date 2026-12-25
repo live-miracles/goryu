@@ -3,47 +3,40 @@
 
 #include <stddef.h>
 
-typedef struct file_config {
-    char input_host[256];
-    int input_port;
-    char output_host[256]; /* "" with a reader_port */
-    int output_port;
-    int status_port;
-    char passphrase[256];
-    /* The passphrase for the downstream connection. It is the optional key
-     * "output_passphrase" in goryu.json; without that key it is a copy of
-     * passphrase, so one passphrase covers both sides. An explicit "" means the
-     * downstream is not encrypted. */
-    char output_passphrase[256];
-    int output_passphrase_explicit;
-    /* The optional key "publish_hook": an http:// URL that parse_http_url accepts, or ""
-     * (also without the key) for no hook. Its path and query may hold a token, so it is
-     * never logged. */
-    char publish_hook[1024];
-    /* The optional key "reader_port": the relay serves its streams to SRT readers on this
-     * port instead of forwarding them, and the output keys must be absent. 0 without it. */
+#include "srt_settings.h"
+
+/* What the relay runs with, from goryu.json. */
+typedef struct relay_config {
+    char in_host[256];
+    int in_port;
+    srt_settings_t in_srt; /* of the listener */
+    /* Not 0: serve readers on this port. The out_* fields are then empty. */
     int reader_port;
-    /* Keys in the file that Goryu does not know. They are ignored, but a typo in
-     * an optional key (an "output_passphrase" that is not spelled so) changes what
-     * the relay does, so the count and the first name (never a value) are kept for
-     * the caller to warn about. */
+    char out_host[256];
+    int out_port;
+    /* Of the downstream connection. Without the key "output_passphrase" it has the
+     * listener's passphrase; an explicit "" means the downstream is not encrypted. */
+    srt_settings_t out_srt;
+    char out_uri_redacted[2048]; /* the downstream as it may be logged: no passphrase */
+    int status_port;
+    /* The publish hook; hook_host is "" without one. hook_path may hold a token: it is
+     * never logged. */
+    char hook_host[256];
+    int hook_port;
+    char hook_path[1025]; /* the URL's path and query, plus the "/" a bare host gets */
+    /* Keys that Goryu does not know. They are ignored, but a typo in an optional key changes
+     * what the relay does, so the count and the first name (never a value) are kept for the
+     * caller to warn about. */
     int unknown_key_count;
     char unknown_key[64];
-} file_config_t;
+} relay_config_t;
 
-/* Splits http://host[:port][/path][?query]. The port defaults to 80 and `path` gets the
- * request target, query included ("/" when there is none). Returns -1 for anything else:
- * another scheme, userinfo, an IPv6 literal (the relay resolves IPv4 only), a fragment, a
- * space or a byte that is not printable ASCII (it goes into a request line as it is), or a
- * part that does not fit. */
-int parse_http_url(const char *url, char *host, size_t host_sz, int *port, char *path,
-                   size_t path_sz);
+/* Reads the config file at path. Returns 0, or -1 with a one-line reason in err (when err is
+ * not NULL) and *cfg all zero. The reason names the key and never a value, and a URI given as
+ * the path is not shown, so it is safe to log. Does not log or touch libsrt. */
+int relay_config_load(const char *path, relay_config_t *cfg, char *err, size_t err_sz);
 
-/* Parses the flat JSON object that goryu.json holds: six required keys and the optional
- * output_passphrase and publish_hook, or a reader_port in place of the output keys.
- * Returns 0, or -1 with a one-line reason in err (when err is not NULL). The reason names
- * the offending key, never a value, so it is safe to log. */
-int parse_config_json(const char *json, file_config_t *cfg, char *err, size_t err_sz);
-int load_config_file(const char *path, file_config_t *cfg, char *err, size_t err_sz);
+/* The same for the text of the file; the reason does not name a path. */
+int relay_config_parse(const char *json, relay_config_t *cfg, char *err, size_t err_sz);
 
 #endif

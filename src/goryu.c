@@ -45,7 +45,7 @@
 #include "net.h"
 #include "publish_hook.h"
 #include "reader_server.h"
-#include "relay_options.h"
+#include "relay_config.h"
 #include "runtime.h"
 #include "session.h"
 #include "srt_log.h"
@@ -225,45 +225,31 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
-    relay_options_t opts;
+    relay_config_t cfg;
     char err[512];
-    if (read_relay_options(argv[1], &opts, err, sizeof err) < 0) {
+    if (relay_config_load(argv[1], &cfg, err, sizeof err) < 0) {
         relay_logf("%s\n", err);
         return 1;
     }
     /* Ignored, not refused, so a config with an extra key still starts; but a misspelled
      * optional key changes what the relay does, so it is said. */
-    if (opts.unknown_key_count > 0) {
+    if (cfg.unknown_key_count > 0) {
         relay_logf("Config file %s: ignoring %d unknown key(s), the first is \"%s\"; "
                    "check the spelling\n",
-                   argv[1], opts.unknown_key_count, opts.unknown_key);
+                   argv[1], cfg.unknown_key_count, cfg.unknown_key);
     }
 
-    int serving = opts.reader_port != 0;
+    int serving = cfg.reader_port != 0;
     output_target_t target;
     memset(&target, 0, sizeof target);
-    target.srt = opts.out_srt;
-    if (!serving && resolve_output_addr(opts.out_host, opts.out_port, &target.out_addr,
+    target.srt = cfg.out_srt;
+    if (!serving && resolve_output_addr(cfg.out_host, cfg.out_port, &target.out_addr,
                                         &target.out_addrlen) < 0) {
         return 1;
     }
 
-    /* Resolved once, like the output: a lookup per connection has no bounded time. */
     publish_hook_t hook;
-    memset(&hook, 0, sizeof hook);
-    if (opts.hook_host[0]) {
-        hook.enabled = 1;
-        hook.port = opts.hook_port;
-        snprintf(hook.host, sizeof hook.host, "%s", opts.hook_host);
-        snprintf(hook.path, sizeof hook.path, "%s", opts.hook_path);
-        if (resolve_publish_hook_addr(hook.host, hook.port, &hook.addr, &hook.addrlen) < 0) {
-            return 1;
-        }
-        relay_logf("Publish hook on: asking %s:%d about each new publisher\n", hook.host,
-                   hook.port);
-    } else {
-        relay_logf("Publish hook off\n");
-    }
+    if (publish_hook_init(&hook, cfg.hook_host, cfg.hook_port, cfg.hook_path) != 0) return 1;
 
     long long started_at_ms = wall_ms();
 
@@ -279,26 +265,26 @@ int main(int argc, char *argv[]) {
      * host it runs on. */
     srt_log_install();
 
-    SRTSOCKET srv = open_listener(opts.in_host, opts.in_port, &opts.in_srt);
+    SRTSOCKET srv = open_listener(cfg.in_host, cfg.in_port, &cfg.in_srt);
     if (srv == SRT_INVALID_SOCK) {
         srt_cleanup();
         return 1;
     }
 
     if (serving) {
-        if (reader_server_start(opts.reader_port) != 0) {
+        if (reader_server_start(cfg.reader_port) != 0) {
             shutdown_relay(srv, -1, 0); /* 0: there is no reader thread to wait for */
             return 1;
         }
         relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d), serving readers on "
                    "127.0.0.1:%d\n",
-                   opts.in_host, opts.in_port, LISTEN_BACKLOG, opts.reader_port);
+                   cfg.in_host, cfg.in_port, LISTEN_BACKLOG, cfg.reader_port);
     } else {
-        relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d) -> %s\n", opts.in_host,
-                   opts.in_port, LISTEN_BACKLOG, opts.out_uri_redacted);
+        relay_logf("Listening on SRT (bonded and plain) %s:%d (backlog=%d) -> %s\n", cfg.in_host,
+                   cfg.in_port, LISTEN_BACKLOG, cfg.out_uri_redacted);
     }
 
-    status_server_start(opts.status_port, started_at_ms, serving);
+    status_server_start(cfg.status_port, started_at_ms, serving);
 
     int ep = srt_epoll_create();
     if (ep < 0) {

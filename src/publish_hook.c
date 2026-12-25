@@ -11,12 +11,28 @@
 #include "json_out.h"
 #include "log.h"
 #include "log_limit.h"
+#include "net.h"
 #include "relay_common.h"
 #include "runtime.h"
 #include "timed_send.h"
 
 /* The status and the byte that ends it: "HTTP/1.1 200 ". Nothing after it matters. */
 #define STATUS_PREFIX_LEN 13
+
+int publish_hook_init(publish_hook_t *hook, const char *host, int port, const char *path) {
+    memset(hook, 0, sizeof *hook);
+    if (!host[0]) {
+        relay_logf("Publish hook off\n");
+        return 0;
+    }
+    if (resolve_publish_hook_addr(host, port, &hook->addr, &hook->addrlen) < 0) return -1;
+    hook->enabled = 1;
+    hook->port = port;
+    snprintf(hook->host, sizeof hook->host, "%s", host);
+    snprintf(hook->path, sizeof hook->path, "%s", path);
+    relay_logf("Publish hook on: asking %s:%d about each new publisher\n", host, port);
+    return 0;
+}
 
 static int left_ms(long long deadline) {
     long long left = deadline - now_ms();

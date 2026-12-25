@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Calls that CODING_STANDARDS.md bans from src/: the atoi family (use parse_number), and
+# Calls that CODING_STANDARDS.md bans from src/: the atoi family (it reads "abc" as 0), and
 # perror or a direct write to stderr (use relay_logf). log.c writes the log to stderr, and
 # the usage text goes there too. A line that starts as a comment is skipped.
 #
@@ -23,7 +23,7 @@ awk '
     # "* text" goes on with a comment; "*port = ..." is code.
     /^[ \t]*(\/\*|\*[ \t\/]|\*$|\/\/)/ { next }
     { where = FILENAME ":" FNR ": " $0 }
-    /(^|[^A-Za-z0-9_])(atoi|atol|atoll|atof)[ \t]*\(/ { report("use parse_number") }
+    /(^|[^A-Za-z0-9_])(atoi|atol|atoll|atof)[ \t]*\(/ { report("reads \"abc\" as 0, use a checked parser") }
     /(^|[^A-Za-z0-9_])perror[ \t]*\(/ { report("use relay_logf") }
     FILENAME != "log.c" && /(^|[^A-Za-z0-9_])(stderr|STDERR_FILENO)([^A-Za-z0-9_]|$)/ { pending = 1 }
     END { settle(""); exit bad }

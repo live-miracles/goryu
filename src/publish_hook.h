@@ -33,6 +33,11 @@ typedef struct publish_hook {
     char path[1025]; /* may hold a token: never logged */
 } publish_hook_t;
 
+/* Sets up the hook at host, port and path, or none when host is "", and logs which. The
+ * address is looked up here and not for each publisher, because a lookup has no bounded time.
+ * Returns 0, or -1 after logging why the host has no address. */
+int publish_hook_init(publish_hook_t *hook, const char *host, int port, const char *path);
+
 /* What asking came to. */
 typedef enum publish_hook_result {
     PUBLISH_HOOK_OK,           /* 200 */

@@ -20,8 +20,8 @@ What a reviewer checks in a diff. How to work in the repository is in
 ## Code
 
 - Each header includes what it uses.
-- Numbers in text are read with `parse_number`, never the `atoi` family, which reads `abc` as 0
-  (`scripts/check-calls.sh`).
+- Numbers in text are never read with the `atoi` family, which reads `abc` as 0
+  (`scripts/check-calls.sh`); `parse_number` in `relay_config.c` is one that checks.
 - A timeout, cap or backoff has its reason written down: the incident or measurement behind
   it, as with the libsrt log cap.
 
