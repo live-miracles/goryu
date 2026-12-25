@@ -1,10 +1,12 @@
 #include "json_out.h"
 
-/* Escapes s for use inside a JSON string: quote, backslash and control characters;
- * bytes of 0x20 and above (including UTF-8) pass through unchanged. */
-void json_write_escaped(FILE *f, const char *s) {
-    for (const unsigned char *p = (const unsigned char *)s; *p; ++p) {
-        switch (*p) {
+#include "utf8.h"
+
+static void write_escaped(FILE *f, const char *s, int keep_invalid) {
+    while (*s) {
+        unsigned char c = (unsigned char)*s;
+        int len = utf8_char_len(s);
+        switch (c) {
         case '\\':
             fputs("\\\\", f);
             break;
@@ -21,14 +23,21 @@ void json_write_escaped(FILE *f, const char *s) {
             fputs("\\t", f);
             break;
         default:
-            if (*p < 0x20) {
-                fprintf(f, "\\u%04x", *p);
+            if (c < 0x20) {
+                fprintf(f, "\\u%04x", c);
+            } else if (len == 0 && !keep_invalid) {
+                fputs("\\ufffd", f);
             } else {
-                fputc(*p, f);
+                fwrite(s, 1, len > 0 ? (size_t)len : 1, f);
             }
             break;
         }
+        s += len > 0 ? len : 1;
     }
+}
+
+void json_write_escaped(FILE *f, const char *s) {
+    write_escaped(f, s, 0);
 }
 
 /* Writes ,"<key>": (no leading comma for the first field in an object),
@@ -53,6 +62,13 @@ void json_str(FILE *f, int *first, const char *key, const char *val) {
     }
     fputc('"', f);
     json_write_escaped(f, val);
+    fputc('"', f);
+}
+
+void json_str_bytes(FILE *f, int *first, const char *key, const char *val) {
+    json_key(f, first, key);
+    fputc('"', f);
+    write_escaped(f, val, 1);
     fputc('"', f);
 }
 

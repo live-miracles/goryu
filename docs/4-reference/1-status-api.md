@@ -14,7 +14,8 @@ thread) sample libsrt at most once per second and write the results into shared
 state; the status thread only copies that state (see
 [Architecture](2-architecture.md)).
 
-The response is compact (no pretty-printing). Pipe it through `jq` or
+A byte that is not UTF-8, in a streamid say, appears as U+FFFD, so the response is always valid
+JSON. The response is compact (no pretty-printing). Pipe it through `jq` or
 `python3 -m json.tool` to read it by eye.
 
 Top-level fields:
@@ -68,10 +69,10 @@ Each `streamStates[]` entry:
   real bonded input this is derived as the max `latencyMs` across `legs[]`
   instead (see below) — no extra libsrt call needed either way.
 - `bandwidthMbps`, `recvRateMbps`, `belatedTotal`, `belatedAvgMs`,
-  `undecryptTotal`, `reorderDistance`, `rcvBufMs`: estimated capacity, actual
-  receive rate, packets dropped for arriving past their delivery deadline
+  `undecryptTotal`, `reorderDistance`, `rcvBufMs`: estimated capacity,
+  [receive rate](#rates), packets dropped for arriving past their delivery deadline
   (count + average lateness), decryption failures, reordering, and
-  receive-buffer occupancy (ms) — all read straight from the same
+  receive-buffer occupancy (ms) — all from the same
   `srt_bstats` call as the fields above. **Only populated for a non-bonded
   input** (`null` otherwise): like `latencyMs`, a bonded group's own
   `srt_bstats` never fills these in, and there was no reasonable per-leg
@@ -119,9 +120,16 @@ Each `streamStates[]` entry:
   as `input.latencyMs`); Goryu with a config file requests
   `latency=200` here vs. `latency=240` on the bonded input listener
 - `bandwidthMbps`, `sendRateMbps`, `undecryptTotal`, `sndBufMs`: capacity,
-  actual send rate, decryption failures, and send-buffer occupancy (ms) —
+  [send rate](#rates), decryption failures, and send-buffer occupancy (ms) —
   the output socket is never a group, so these are populated after the first
   successful output stats sample while connected
+
+### Rates
+
+`recvRateMbps` and `sendRateMbps` are the rate between the last two samples, about a second,
+with SRT, UDP and IP headers and retransmissions included. It is 0 for a link that carries nothing.
+The first sample of a connection has the average since it began. (Up to v4.0.0 every sample had
+that average, so after hours a dead link still showed nearly its full rate.)
 
 Example response for a stream bonded over two legs (reformatted here for
 readability — the actual response is one compact line):

@@ -767,6 +767,11 @@ scenario_output_passphrase() {
     output_passphrase_case "an empty output_passphrase does not fall back to the input's" "$p1" "" "$p1" "$p1" blocked
     output_passphrase_case "the destination uses its own passphrase, not the input's" "$p1" "$p2" "$p1" "$p1" blocked
 
+    # The relay of the last case still runs. lastError holds less than this and the reason.
+    local long_id; long_id="$(printf 'x%.0s' $(seq 1 500))"
+    start_pub "$long_id" "$p1"
+    check "lastError has the reject reason, however long the streamid" wait_for 15 field_has "$long_id" .lastError "reject=.*retrying in"
+
     kill_pids 2>/dev/null
     write_config "$WORK/bad.json" "$p1" "short"
     check "a too-short output_passphrase is refused" bash -c \
@@ -952,6 +957,9 @@ scenario_silent() {
     check "and its stream is gone" wait_for 3 no_stream demo/quiet
     check "a publisher that keeps sending is not closed" bash -c "! grep -q 'Connection closed .*streamid=demo/live' '$WORK/g.log'"
     check "and keeps forwarding" forwarding demo/live
+    start_numbered plain demo/stops 1200 --hold 30 # about 3.6 s at 2 Mbit/s
+    check "a publisher's receive rate is reported" wait_for 5 field_is demo/stops '.input.recvRateMbps > 1' true
+    check "and falls to 0 when it stops sending" wait_for 8 field_is demo/stops '.input.recvRateMbps == 0' true
 }
 
 scenario_bonded_silent() {
@@ -961,6 +969,8 @@ scenario_bonded_silent() {
     start_goryu "$WORK/c.json" "$WORK/g.log"
     start_silent_bonded demo/quiet --locals 127.0.0.1,127.0.0.2
     check "the silent bonded publisher is accepted" wait_for 10 active demo/quiet
+    check "both legs brought something" wait_for 5 field_is demo/quiet '.input.legs | length == 2 and all(.recvPacketsTotal > 0)' true
+    check "their receive rates fall to 0" wait_for 6 field_is demo/quiet '.input.legs | length == 2 and all(.recvRateMbps == 0)' true
     check "it is closed after 10 s without a packet" wait_for 16 log_has "Connection closed .*streamid=demo/quiet reason=input_silent" "$WORK/g.log"
     check "and its stream is gone" wait_for 3 no_stream demo/quiet
     check "the relay is still running" kill -0 "$GPID"

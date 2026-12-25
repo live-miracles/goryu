@@ -21,22 +21,25 @@ typedef struct srt_counters {
     double rtt_ms;
     long long recv_total;
     long long recv_unique_total;
+    long long recv_bytes_total; /* headers included, as in recv_rate_mbps */
     int recv_loss_total;
     int recv_drop_total;
     int recv_retrans_total;
     double bandwidth_mbps;
-    double recv_rate_mbps;
+    double recv_rate_mbps; /* from libsrt the average since the connection began */
     long long belated_total;
     double belated_avg_ms;
     int undecrypt_total;
     int reorder_distance;
     int rcv_buf_ms;
     long long sent_total;
+    long long sent_bytes_total;
     int send_loss_total;
     int send_drop_total;
     int send_retrans_total;
-    double send_rate_mbps;
+    double send_rate_mbps; /* the same */
     int snd_buf_ms;
+    long long read_at_ms; /* when telemetry_apply took it over */
 } srt_counters_t;
 
 /* What libsrt says about a leg of a bonded group. Broken legs are not reported at
