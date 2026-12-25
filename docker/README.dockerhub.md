@@ -25,7 +25,7 @@ example `8890` for MediaMTX or `10080` for SRS):
 
 ```bash
 docker run -d --name goryu --network host --restart unless-stopped \
-  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:4.0
+  -v "$PWD/goryu.json:/etc/goryu/goryu.json:ro" nandisha0/goryu:4.1
 curl http://127.0.0.1:8081/status
 ```
 

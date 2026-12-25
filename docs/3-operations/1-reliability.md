@@ -176,9 +176,9 @@ with plain input:
 
 | | |
 |---|---|
-| Lost by the healthy readers | nothing |
+| Lost by the healthy readers | nothing while the CPU kept its speed, see below |
 | CPU of Goryu | 1.4 cores on average, 1.55 in the busiest second |
-| Memory | about 100 MB, and 220 MB at most after a takeover |
+| Memory | about 100 MB, and 255 MB at most after a takeover; it then stays level |
 | Threads | 10 to 14, whatever the number of readers |
 
 - **The limit is the total rate, not the 512 places.** libsrt sends to all readers, of all
@@ -186,6 +186,11 @@ with plain input:
   at 10 Mbit/s); at 1.6 Gbit/s every reader of every stream lost packets. Smaller packets
   than the usual 1316 bytes lower the limit, since the cost is per packet. Watch that thread
   (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
+- **A hot CPU lowers the limit.** The same test on that laptop, when heat had cut its clock
+  from 3.4 to about 2.5 GHz, kept that thread at 90 to 100 % of a core. In one run every reader lost
+  1.5 % of the packets, in others all of them fell behind and were closed as too slow. v4.0.0 did the
+  same. So 1 Gbit/s has no margin on such a CPU: stay well below it on a machine that may
+  throttle, or on a slower one.
 - **Keep some CPU free.** When other programs take all of it, that thread is late and libsrt
   drops packets of every reader, far below the limit above. With 8 busy loops on 8 threads a
   stream to 51 readers at 10 Mbit/s lost hundreds of packets per reader when the loops ran in Goryu's
