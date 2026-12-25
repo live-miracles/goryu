@@ -307,7 +307,7 @@ static void test_each_packet_restarts_the_silence_count(void) {
 }
 
 /* The count starts at the first receive, so the time a session spends claiming its
- * streamid (up to 5 s behind a duplicate) or connecting the downstream is not counted. */
+ * streamid (up to 6 s behind a duplicate) or connecting the downstream is not counted. */
 static void test_the_silence_count_starts_at_the_first_receive(void) {
     start("camera1/main", 0);
     g_now += 8000; /* the claim and the first connect */

@@ -674,7 +674,7 @@ scenario_takeover() {
     start_silent_pub "demo/stale"
     check "the silent publisher is accepted and connected downstream" wait_for 10 active_and_connected demo/stale
     check "it forwards nothing" field_is demo/stale .forwardedBytes 0
-    # Past the seed clip. The newcomer waits up to 5 s for the input to have been silent
+    # Past the seed clip. The newcomer waits up to 6 s for the input to have been silent
     # for 5 s, which has to come before the relay closes it at 10 s of silence.
     sleep 3
     start_pub "demo/stale"
@@ -1336,7 +1336,7 @@ scenario_hook_down_reconnect() { ports 38; hook_down_reconnects plain; }
 scenario_bonded_hook_down_reconnect() { ports 39; hook_down_reconnects bonded; }
 
 # The session does not read its input while it asks (1 s) or connects (3 s). A duplicate that
-# waits through both must not find the stream stale. It has to begin its 5 s wait just after
+# waits through both must not find the stream stale. It has to begin its 6 s wait just after
 # the stall begins, or it is rejected before a stall that is too long would show, so the
 # hook hangs for the running session's question only.
 hook_stall_is_not_stale() { # hook_stall_is_not_stale <plain|bonded>
@@ -1617,6 +1617,22 @@ serve_takeover() { # serve_takeover <plain|bonded>
         "$WHOLE and .state == \"open\" and .publishers == 1 and .last == 2499"
     check "no reader was closed" log_lacks "Reader closed" "$WORK/g.log"
 }
+# An encoder that crashes and is back at once finds its own old session, which goes stale or is
+# dropped by libsrt 5 s after its last packet: within the newcomer's wait, but only just.
+crash_reconnect() { # crash_reconnect <plain|bonded>
+    write_serve_config "$WORK/c.json"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    start_readers all demo/key
+    NUMBERED_RATE=400 start_numbered "$1" demo/key 100000
+    check "the publisher reaches the reader" wait_for 10 readers_are all '.last > 100'
+    { kill -KILL "$PUB_PID"; wait "$PUB_PID"; } 2>/dev/null
+    NUMBERED_RATE=400 start_numbered "$1" demo/key 500 # about 10 s, which outlasts the wait
+    check "it is back, and its whole stream reaches the reader" wait_for 20 readers_are all '.publishers == 2 and .last == 499'
+    check "it was not rejected" log_lacks "Duplicate publisher rejected" "$WORK/g.log"
+}
+scenario_crash_reconnect() { ports 88; crash_reconnect plain; }
+scenario_bonded_crash_reconnect() { ports 89; crash_reconnect bonded; }
+
 scenario_serve_takeover() { ports 52; serve_takeover plain; }
 scenario_bonded_serve_takeover() { ports 53; serve_takeover bonded; }
 
@@ -2241,8 +2257,8 @@ ALL=(cli bad_config unknown_key output_passphrase forward large_packets bonded_l
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
     hook_departed bonded_hook_departed hook_shutdown_answered
     status_no_fds status_requests accept_departed bonded_accept_departed accept_fails accept_poll_fails serve_accept_departed serve_accept_fails serve_accept_poll_fails
-    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
-    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
+    serve serve_ffmpeg serve_waiting serve_pauses serve_reconnect serve_takeover crash_reconnect serve_frozen serve_limit serve_loopback serve_long_streamid serve_duplicate serve_hook serve_shutdown serve_churn
+    bonded_serve bonded_serve_pauses bonded_serve_reconnect bonded_serve_takeover bonded_crash_reconnect bonded_serve_frozen bonded_serve_shutdown bonded_serve_long_streamid)
 # Run by scripts/test-load.sh and scripts/test-links.sh.
 APART=(serve_load bonded_serve_load
     bonded_link_loss_one bonded_link_loss_both bonded_link_dead bonded_link_dead_shared bonded_link_jitter bonded_link_late)

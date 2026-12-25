@@ -105,6 +105,8 @@ static void test_a_duplicate_of_a_live_stream_waits_then_is_rejected(void) {
     CHECK(tracker_acquire_stream(dup, "camera1/main") == -1);
     CHECK(g_now - started >= DUPLICATE_TAKEOVER_WAIT_MS);
     CHECK(g_now - started < DUPLICATE_TAKEOVER_WAIT_MS + 100);
+    snapshot(holder);
+    CHECK_STR(g_snap_error, "Duplicate publisher rejected for active streamid=camera1/main");
     CHECK(logged("Duplicate publisher rejected for active streamid=camera1/main") == 1);
     CHECK(logged("takeover") == 0);
     CHECK(closed_times(10) == 0 && closed_times(11) == 0); /* nobody is closed */
@@ -145,8 +147,27 @@ static void test_a_stale_holder_is_taken_over(void) {
      * after the takeover took them */
     CHECK(closed_times(10) == 1 && closed_times(20) == 1);
     CHECK_STR(snapshot(dup)->streamid, "camera1/main");
+    CHECK_STR(g_snap_error, "Duplicate publisher takeover for stale streamid=camera1/main");
     CHECK(snapshot(holder)->streamid[0] == '\0');
     tracker_release(dup, 11);
+}
+
+/* An encoder that crashed and reconnected at once: its old session, whose last packet has only
+ * just arrived, goes stale within the wait and not at the very end of it. */
+static void test_an_encoder_that_reconnects_at_once_takes_over(void) {
+    reset();
+    int holder = start_session(10);
+    CHECK(tracker_acquire_stream(holder, "camera1/main") == 0);
+    int again = start_session(11);
+    g_now -= 500; /* the last packets were still on their way when it reconnected */
+
+    g_holder_slot = holder;
+    g_holder_input = 10;
+    g_on_sleep = holder_notices_it_was_closed;
+    CHECK(tracker_acquire_stream(again, "camera1/main") == 0);
+    CHECK(logged("takeover") == 1 && logged("rejected") == 0);
+    CHECK_STR(snapshot(again)->streamid, "camera1/main");
+    tracker_release(again, 11);
 }
 
 static void test_a_stale_holder_that_never_ends_is_closed_once_and_the_newcomer_rejected(void) {
@@ -167,7 +188,7 @@ static void test_a_stale_holder_that_never_ends_is_closed_once_and_the_newcomer_
 }
 
 /* A takeover closes the stale holder and nobody else: a second duplicate that is still
- * waiting out its own 5 s keeps its sockets. */
+ * waiting out its own time keeps its sockets. */
 static void test_a_takeover_closes_only_the_holder(void) {
     reset();
     int holder = start_session(10);
@@ -190,6 +211,28 @@ static void test_a_takeover_closes_only_the_holder(void) {
     CHECK(closed_times(12) == 0);
     tracker_release(waiting, 11);
     tracker_release(taker, 12);
+}
+
+/* Two newcomers find the same holder stale; only the first has anything to take from it. */
+static int g_second;
+static void a_second_newcomer_comes(void) {
+    g_on_sleep = NULL;
+    CHECK(tracker_acquire_stream(g_second, "camera1/main") == -1);
+}
+static void test_a_holder_is_taken_over_once(void) {
+    reset();
+    int holder = start_session(10);
+    CHECK(tracker_acquire_stream(holder, "camera1/main") == 0);
+    g_now += DUPLICATE_TAKEOVER_STALE_MS;
+    int first = start_session(11);
+    g_second = start_session(12);
+    g_on_sleep = a_second_newcomer_comes;
+    CHECK(tracker_acquire_stream(first, "camera1/main") == -1); /* the holder never ends */
+    CHECK(logged("takeover") == 1);
+    CHECK(closed_times(10) == 1);
+    tracker_release(g_second, 12);
+    tracker_release(first, 11);
+    tracker_release(holder, 10);
 }
 
 static void test_shutdown_ends_the_wait(void) {
@@ -226,6 +269,20 @@ static void test_release_frees_the_stream_and_the_slot_together(void) {
     CHECK(tracker_acquire_stream(c, "camera1/other") == 0);
     CHECK_STR(snapshot(c)->streamid, "camera1/other");
     tracker_release(c, 12);
+}
+
+/* Closing can take long, so the next publisher must not have to wait for it. */
+static void the_stream_is_free_already(SRTSOCKET sock) {
+    if (sock == 10) CHECK(snapshot(0)->streamid[0] == '\0');
+}
+static void test_the_streamid_is_free_before_the_close(void) {
+    reset();
+    int a = start_session(10);
+    CHECK(a == 0 && tracker_acquire_stream(a, "camera1/main") == 0);
+    g_on_close = the_stream_is_free_already;
+    tracker_release(a, 10);
+    CHECK(closed_times(10) == 1);
+    g_on_close = NULL;
 }
 
 static void test_a_session_that_never_claimed_releases_cleanly(void) {
@@ -605,10 +662,13 @@ int main(void) {
     test_an_empty_streamid_has_no_stream();
     test_a_duplicate_of_a_live_stream_waits_then_is_rejected();
     test_a_stale_holder_is_taken_over();
+    test_an_encoder_that_reconnects_at_once_takes_over();
     test_a_stale_holder_that_never_ends_is_closed_once_and_the_newcomer_rejected();
     test_a_takeover_closes_only_the_holder();
+    test_a_holder_is_taken_over_once();
     test_shutdown_ends_the_wait();
     test_release_frees_the_stream_and_the_slot_together();
+    test_the_streamid_is_free_before_the_close();
     test_a_session_that_never_claimed_releases_cleanly();
     test_a_read_says_which_sockets_are_still_tracked();
     test_no_socket_can_be_closed_during_a_read();

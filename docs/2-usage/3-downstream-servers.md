@@ -72,8 +72,9 @@ with the port and streamid from the table.
 ## Things that differ from a direct publish
 
 - **The passphrase carries over.** `passphrase` is applied to the input and, unless
-  `output_passphrase` is set, to the output, so the server must use the same one (or
-  none). Set `output_passphrase` to give the downstream its own. See
+  `output_passphrase` is set, to the output, so the server must use the same one. Set
+  `output_passphrase` to give the downstream its own, or to `""` for a server without a
+  passphrase. See
   [Passphrase](1-configuration.md#passphrase).
 
 - **Latency starts at** 240 ms on the input and 200 ms downstream; see
@@ -82,8 +83,13 @@ with the port and streamid from the table.
   value. `output.latencyMs` in the status API is what was negotiated.
 - **A rejected publish is retried**, with the reason in the stream's `lastError`,
   so a wrong streamid or token shows in the [status API](../4-reference/1-status-api.md)
-  and the log rather than as a silent drop. See
+  and the log rather than as a silent drop. A server that accepts the connection and then
+  closes it, as SRS does when its own hook says no, gives no reason: `lastError` then says only
+  that the connection was closed or broken, and the server's log has the rest. See
   [Downstream retry](../3-operations/1-reliability.md#downstream-retry).
   To refuse such a publisher at Goryu instead, use a
   [publish hook](1-configuration.md#publish-hook).
+- **Packet size:** packets are passed on as the encoder made them. SRS takes only whole
+  188-byte TS packets, so an encoder that sends 1456-byte packets needs another server (1316
+  bytes, seven TS packets, is the usual size).
 - **Same host:** `input_port` must differ from the server's SRT port.

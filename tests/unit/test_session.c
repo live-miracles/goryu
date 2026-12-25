@@ -357,6 +357,52 @@ static void test_a_refused_publisher_leaves_a_stale_holder_alone(void) {
     tracker_release(holder, 11);
 }
 
+static int g_holder;
+static void holder_keeps_sending(void) {
+    record_stream_input_progress(g_holder);
+}
+
+/* In either mode: what it sends must not reach the holder's downstream or readers. */
+static void a_duplicate_is_rejected(const output_target_t *target) {
+    reset("cam");
+    int holder = tracker_register(11);
+    CHECK(tracker_acquire_stream(holder, "cam") == 0);
+    g_holder = holder;
+    g_on_sleep = holder_keeps_sending;
+    then(INPUT_DATA, "p1", NULL);
+    struct sockaddr_storage peer;
+    memset(&peer, 0, sizeof peer);
+    session_spawn(CONN, target, &g_hook, &peer);
+    while (tracker_is_current(holder + 1, SRT_INVALID_SOCK, SRT_INVALID_SOCK))
+        usleep(1000);
+    CHECK(logged("Duplicate publisher rejected") == 1);
+    CHECK(g_closed[CONN] == 1 && g_closed[11] == 0);
+    CHECK(g_connects == 0 && g_next_step == 0);
+    CHECK(!logged("Connection closed"));
+    g_on_sleep = NULL;
+    tracker_release(holder, 11);
+}
+static void test_a_rejected_duplicate_goes_no_further(void) {
+    a_duplicate_is_rejected(&g_target);
+    a_duplicate_is_rejected(NULL);
+}
+
+static void test_a_publisher_beyond_the_table_is_turned_away(void) {
+    reset("cam");
+    for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
+        CHECK(tracker_register(1000 + i) >= 0);
+    struct sockaddr_storage peer;
+    memset(&peer, 0, sizeof peer);
+    session_spawn(CONN, &g_target, &g_hook, &peer);
+    CHECK(g_closed[CONN] == 1);
+    CHECK(logged("Too many active sessions; rejecting connection") == 1);
+    char last_error[LAST_ERROR_MAX];
+    stream_state_snapshot(g_snap, last_error, sizeof last_error);
+    CHECK_STR(last_error, "Too many active sessions; rejecting connection");
+    for (int i = 0; i < MAX_ACTIVE_SESSIONS; ++i)
+        tracker_release(i, 1000 + i);
+}
+
 static void test_a_session_that_ended_while_the_hook_was_asked_goes_no_further(void) {
     reset("cam");
     g_hook.enabled = 1;
@@ -445,6 +491,8 @@ int main(void) {
     test_the_close_line_says_why();
     test_the_hook_is_asked_before_the_claim();
     test_a_refused_publisher_leaves_a_stale_holder_alone();
+    test_a_rejected_duplicate_goes_no_further();
+    test_a_publisher_beyond_the_table_is_turned_away();
     test_a_session_that_ended_while_the_hook_was_asked_goes_no_further();
     test_a_publisher_without_a_streamid();
     test_a_downstream_that_is_down_does_not_end_the_session();

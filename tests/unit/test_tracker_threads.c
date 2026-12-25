@@ -18,7 +18,7 @@
 #define STREAMIDS 6
 #define MAX_SOCKETS 200000
 #define RUN_US 1000000
-/* The relay's clock runs this much faster, so its 5 s waits take 25 ms. */
+/* The relay's clock runs this much faster, so its 6 s waits take 30 ms. */
 #define SPEEDUP 200
 
 static atomic_int g_running = 1;

@@ -31,7 +31,7 @@ When libsrt reports a reject reason, it is included in that stream's
 
 ## Duplicate publishers
 
-A second connection with a streamid that is already active waits up to 5 s:
+A second connection with a streamid that is already active waits up to 6 s:
 
 - if the existing session's input has been silent for 5 s, it is treated as
   stale, force-closed (only that session), and the new publisher takes over
@@ -40,7 +40,9 @@ A second connection with a streamid that is already active waits up to 5 s:
   (`Duplicate publisher rejected for active streamid=...`).
 
 This lets an encoder that crashed and reconnected recover quickly, without
-letting a second encoder hijack a stream that is still flowing.
+letting a second encoder hijack a stream that is still flowing. The wait is a second longer
+than the stale limit, so an encoder that reconnects right after a crash outlasts its own old
+session.
 
 ## Publish hook
 
@@ -131,12 +133,14 @@ libsrt's send buffer as its queue, so a slow one loses its own packets and nobod
 - **Too slow.** libsrt drops what has waited in a reader's send buffer for over a second (or
   the reader's latency, if longer). A reader that loses packets that way without a pause for
   10 s is closed. The buffer holds 8192 packets, more than a second of anything up to about
-  80 Mbit/s, so it runs out of room only for a reader that turned the dropping off
+  80 Mbit/s in packets of 1316 bytes, so it runs out of room only for a reader that turned the dropping off
   (`tlpktdrop=0`); that counts as losing packets too.
 - **Frozen.** A reader process that is stopped answers nothing, and libsrt drops the connection
   after 5 s (`reason=disconnected`). One that runs but no longer reads first fills its own
   receive buffer (8192 packets by default, about 9 s at 10 Mbit/s) and only then becomes too slow,
-  so at that rate it is closed after about 20 s.
+  so at that rate it is closed after about 20 s. One that starts to read again sooner has a gap, and
+  if the gap is longer than its receive buffer its own libsrt drops the connection: it has to
+  reconnect.
 - **Limit.** 512 readers in total, in a table of their own, so they never take a publisher's
   place. One more is accepted and closed at once.
 
@@ -182,8 +186,13 @@ with plain input:
   at 10 Mbit/s); at 1.6 Gbit/s every reader of every stream lost packets. Smaller packets
   than the usual 1316 bytes lower the limit, since the cost is per packet. Watch that thread
   (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
+- **Keep some CPU free.** When other programs take all of it, that thread is late and libsrt
+  drops packets of every reader, far below the limit above. With 8 busy loops on 8 threads a
+  stream to 51 readers at 10 Mbit/s lost hundreds of packets per reader when the loops ran in Goryu's
+  own container, and none when they ran in another one. So run transcoders in a service or
+  container of their own, not in Goryu's.
 - **A takeover comes as a burst.** What the new publisher sent while it waited for the
-  stream, up to 5 s, goes to the readers all at once. With about 100 readers at 10 Mbit/s,
+  stream, up to 6 s, goes to the readers all at once. With about 100 readers at 10 Mbit/s,
   a burst of up to 2 s arrived whole or nearly so (at most 126 packets missing); of 4.5 s about 2 s was
   lost. The readers of another stream lost nothing. The burst also sets the memory: a
   reader's buffer keeps the size it reached, up to about 6 MB each in that case.
@@ -294,6 +303,9 @@ with `Status client sent no request within 2 s, dropped` (at most 3 such lines p
 minute, then a count). Before that limit a single idle local connection stopped the
 endpoint, and `SIGTERM` did not stop the relay within 13 s, because shutdown joins
 the status thread.
+
+If the port is taken at startup, Goryu says `status bind :<port> failed: ...` and runs without
+the status API: the streams matter more.
 
 When the host leaves the relay no file descriptor for a client, the log and `lastError`
 say `status accept(): Too many open files`. The endpoint tries again every 100 ms and

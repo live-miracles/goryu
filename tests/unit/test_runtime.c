@@ -1,3 +1,4 @@
+#include <signal.h>
 #include <time.h>
 
 #include "../../src/runtime.h"
@@ -29,8 +30,22 @@ static void test_now_ms_only_moves_forward(void) {
     CHECK(slept >= 20 && slept < 1000);
 }
 
+static void test_the_signals_that_stop_the_relay(void) {
+    CHECK(relay_install_signal_handlers() == 0);
+    raise(SIGPIPE); /* ignored, or this test ends here */
+    CHECK(relay_running());
+    const int stops[] = {SIGINT, SIGTERM};
+    for (int i = 0; i < 2; ++i) {
+        struct sigaction sa;
+        CHECK(sigaction(stops[i], NULL, &sa) == 0 && sa.sa_handler != SIG_DFL);
+    }
+    raise(SIGINT);
+    CHECK(!relay_running());
+}
+
 int main(void) {
     test_now_ms_is_not_the_wall_clock();
     test_now_ms_only_moves_forward();
+    test_the_signals_that_stop_the_relay();
     TEST_SUMMARY("runtime");
 }

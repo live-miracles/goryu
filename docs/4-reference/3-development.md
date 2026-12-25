@@ -109,7 +109,7 @@ a `streamStates` field and the pid of the process it started.
   a hook that is down or hangs beside a live stream, a refused publisher on a stale
   stream, SIGTERM with a request pending, a key revoked while its stream is up, a downstream
   restart with the hook down, and a duplicate that waits while the hook hangs and the
-  downstream does not answer (`*hook_stall`: it starts just after the stall does, or its 5 s
+  downstream does not answer (`*hook_stall`: it starts just after the stall does, or its 6 s
   would end before a stall that is too long showed). To check that a refused publisher causes no
   downstream connection they use the closing sink, which logs every connection.
 - **Readers** in the `*serve*` scenarios are `tests/e2e/reader_client.c`: any number of SRT

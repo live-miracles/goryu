@@ -225,8 +225,14 @@ static void test_the_retry_schedule_is_bounded_and_waits_its_turn(void) {
 static void test_a_failed_send_closes_and_backs_off(void) {
     start("camera1/main");
     output_service(&g_out);
+    stats_sample_t sample;
+    memset(&sample, 0, sizeof sample);
+    sample.have_out = 1;
+    stream_state_apply_stats(g_slot, &sample);
+    CHECK(snapshot(g_slot)->have_output_counters);
     g_send_fails = 1;
     CHECK(output_send(&g_out, "x", 1) == OUTPUT_FAILED);
+    CHECK(!snapshot(g_slot)->have_output_counters); /* null in the status until the next one */
     CHECK(closed_times(100) == 1);
     CHECK(output_socket(&g_out) == SRT_INVALID_SOCK);
     const relay_stream_state_t *st = snapshot(g_slot);

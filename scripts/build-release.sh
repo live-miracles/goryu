@@ -25,6 +25,7 @@ GORYU_PATH="$STAGE/bin/goryu" \
 GORYU_LIB_DIR="$STAGE/lib" \
     bash "$REPO_DIR/scripts/build-local.sh"
 
+rm -f "$STAGE/bin/goryu.sha" # build-local.sh's own note of what it built
 tar -C "$STAGE" -czf "$OUT_TGZ" bin lib
 
 # Relative file name, so users can run `sha256sum --check checksums.sha256`.

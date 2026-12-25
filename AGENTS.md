@@ -41,7 +41,7 @@ networks, a dead or rejecting downstream, and misbehaving encoders.
 - One bad stream must not affect another or crash the process. A session failure
   ends that session, not the relay.
 - Every retry, wait and buffer is bounded (backoff caps at 16 s, the takeover
-  wait is 5 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect,
+  wait is 6 s, a status client and the publish hook get 2 s, the hook 1 s before a reconnect,
   the session table has 256 entries, the reader table 512, and a reader may wait or be too
   slow for 10 s). Don't add an unbounded loop, a tight retry or a growing allocation; no tight
   polling.

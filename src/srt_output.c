@@ -103,7 +103,11 @@ static int transport_connect(SRTSOCKET sock, const output_target_t *target, cons
 static int transport_send(SRTSOCKET sock, const char *buf, int len, char *reason,
                           size_t reason_sz) {
     if (srt_sendmsg2(sock, buf, len, NULL) != SRT_ERROR) return 0;
-    snprintf(reason, reason_sz, "%s", srt_getlasterror_str());
+    /* libsrt has already dropped a socket whose peer closed it, and calls that a bad ID. */
+    if (srt_getlasterror(NULL) == SRT_EINVSOCK)
+        snprintf(reason, reason_sz, "the downstream connection was closed");
+    else
+        snprintf(reason, reason_sz, "%s", srt_getlasterror_str());
     return -1;
 }
 

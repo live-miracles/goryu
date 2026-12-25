@@ -139,10 +139,11 @@ typedef enum claim_result {
 /* One attempt to claim streamid for `slot`. When another session holds it and
  * `may_take_over` is set and that holder's input has been silent for
  * DUPLICATE_TAKEOVER_STALE_MS, the holder's sockets are taken into sockets[] (for the
- * caller to close) and *took_over is set. The check and the take are one step under the
- * lock, so what is closed is the session that was judged stale. */
+ * caller to close). There are none if another newcomer took them, or the holder is ending. The
+ * check and the take are one step under the lock, so what is closed is the session that was judged
+ * stale. */
 static claim_result_t claim_once(int slot, const char *streamid, long long now, int may_take_over,
-                                 SRTSOCKET sockets[2], int *count, int *took_over) {
+                                 SRTSOCKET sockets[2], int *count) {
     claim_result_t result;
 
     pthread_mutex_lock(&g_tracker_mu);
@@ -162,7 +163,6 @@ static claim_result_t claim_once(int slot, const char *streamid, long long now, 
                 stream_state_input_age_ms(holder, now_ms(), &rechecked_age) == 0 &&
                 rechecked_age >= DUPLICATE_TAKEOVER_STALE_MS) {
                 take_slot_sockets(holder, sockets, count);
-                *took_over = 1;
             }
             pthread_mutex_unlock(&g_tracker_mu);
             pthread_mutex_unlock(&g_sample_mu[holder]);
@@ -188,10 +188,8 @@ int tracker_acquire_stream(int slot, const char *streamid) {
     do {
         SRTSOCKET sockets[2];
         int count = 0;
-        int took_over = 0;
-        claim =
-            claim_once(slot, streamid, now_ms(), !takeover_started, sockets, &count, &took_over);
-        if (took_over) {
+        claim = claim_once(slot, streamid, now_ms(), !takeover_started, sockets, &count);
+        if (count > 0) {
             takeover_started = 1;
             set_last_errorf("Duplicate publisher takeover for stale streamid=%s", streamid);
             relay_logf("Duplicate publisher takeover for stale streamid=%s\n", streamid);
