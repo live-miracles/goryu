@@ -10,13 +10,16 @@ _Goryu (合流, "confluence"): many network paths, one stream._
 [![libsrt 1.5.6](https://img.shields.io/badge/libsrt-1.5.6-informational)](https://github.com/Haivision/srt)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-**Bonded SRT for servers that don't speak it.** SRT bonding sends one stream over several network links (two uplinks, two SIMs) so a failing link doesn't drop the stream. SRS, MediaMTX and Restreamer's engine (datarhei Core) reject a bonded SRT group. Goryu sits in front of them: it accepts the group, merges the legs into one deduplicated stream, and forwards ordinary SRT to your server under the same `streamid`. Or it is the server itself: programs on the same host [read the streams from it](docs/2-usage/1-configuration.md#serving-readers) over SRT. A plain single-link SRT caller works on the same port.
+**A tiny SRT server with bonding.** SRT bonding sends one stream over several network links (two uplinks, two SIMs) so a failing link doesn't drop the stream. Goryu accepts a bonded group, or a plain single-link SRT caller, on one port and merges the legs into one deduplicated stream. What happens next is your choice:
+
+- **Serve it:** programs on the same host [read the streams from Goryu](docs/2-usage/1-configuration.md#serving-readers) over SRT.
+- **Relay it:** Goryu forwards ordinary SRT to your server under the same `streamid`. This adds bonding in front of SRS, MediaMTX and Restreamer's engine (datarhei Core), which reject a bonded group on their own.
 
 <p align="center"><img src=".github/assets/how-it-works.svg" alt="Without Goryu a bonded SRT group over two links is rejected by SRS, MediaMTX and Restreamer. With Goryu in between, the legs are merged and one plain SRT stream is accepted." width="900" /></p>
 
 One C binary on [libsrt](https://github.com/Haivision/srt) 1.5.6, a short JSON config, and a loopback JSON status API with per-leg telemetry. It is also the bonded-SRT ingress of [Bunryu](https://github.com/live-miracles/bunryu). Walkthrough: [SRS, MediaMTX and Restreamer reject bonded SRT. Here is a relay that fixes it](https://live-miracles.github.io/blog/srs-mediamtx-restreamer-reject-bonded-srt/).
 
-## Works in front of
+## Relay: works in front of
 
 A bonded group was sent to each server directly and through Goryu, then the stream was read back from the server ([details](docs/2-usage/3-downstream-servers.md)):
 
@@ -37,8 +40,8 @@ You still need a sender that implements SRT bonding: see [Sending bonded SRT](do
 ## Features
 
 - [Bonded and plain SRT](docs/1-getting-started/1-introduction.md) on one listener; the status API tells them apart.
-- [Streamid passthrough](docs/2-usage/1-configuration.md#streamid-routing): one listener serves many streams, each forwarded under its own streamid.
-- [Serve mode](docs/2-usage/1-configuration.md#serving-readers): instead of forwarding, let SRT readers on the same host pull the streams; one slow reader loses only its own packets.
+- [Serve mode](docs/2-usage/1-configuration.md#serving-readers): SRT readers on the same host pull the streams; one slow reader loses only its own packets.
+- [Relay mode](docs/2-usage/1-configuration.md#streamid-routing): each stream is forwarded to your SRT server under its own streamid.
 - [Publish hook](docs/2-usage/1-configuration.md#publish-hook) (optional): an HTTP endpoint of yours decides, per streamid, who may publish.
 - [Passphrase](docs/2-usage/1-configuration.md#passphrase) for the input and, unless you set `output_passphrase`, the downstream connection.
 - [Per-leg telemetry](docs/4-reference/1-status-api.md): RTT, loss, latency, bandwidth and buffer occupancy for every leg, plus the output connection.

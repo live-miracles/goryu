@@ -1,16 +1,16 @@
 # Goryu
 
-A small SRT bonding server for Linux. An encoder sends one stream over several network
-links as a bonded SRT group; Goryu accepts the group on one port, merges the legs into a
-single deduplicated stream, and forwards ordinary SRT to your server under the same
-`streamid`. SRS, MediaMTX and Restreamer's engine reject a bonded group on their own;
-Goryu sits in front of them. Or, with `reader_port` instead of the two `output_` keys, it
-serves the streams itself to SRT readers on the same host.
+A tiny SRT server with bonding, for Linux. An encoder sends one stream over several network
+links as a bonded SRT group; Goryu accepts the group on one port and merges the legs into a
+single deduplicated stream. With `reader_port`, SRT readers on the same host pull the streams
+from it. With the two `output_` keys, it relays each stream to your server under the same
+`streamid`, which puts bonding in front of SRS, MediaMTX and Restreamer's engine: they reject
+a bonded group on their own.
 
 ## Run
 
-Create `goryu.json` (`output_port` is your server's SRT port, for example `8890` for
-MediaMTX or `10080` for SRS):
+To run it as a relay, create `goryu.json` (`output_port` is your server's SRT port, for
+example `8890` for MediaMTX or `10080` for SRS):
 
 ```json
 {
