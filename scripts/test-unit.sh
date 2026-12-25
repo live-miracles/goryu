@@ -30,6 +30,7 @@ declare -A SOURCES=(
     [test_tracker_threads]="src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_log]="src/log.c"
     [test_srt_log]="src/srt_log.c src/ratelimit.c src/net.c src/log_limit.c"
+    [test_srt_listener]="src/srt_listener.c src/ratelimit.c src/log_limit.c"
     [test_log_limit]="src/log_limit.c src/ratelimit.c"
     [test_input]="src/input.c src/tracker.c src/stream_state.c src/telemetry.c src/ratelimit.c"
     [test_readers]="src/readers.c src/ratelimit.c src/log_limit.c"

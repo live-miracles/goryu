@@ -323,7 +323,7 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
   and a rule that bans on the first line is not affected. Restrict who can reach
   the UDP port at the edge when guessing is a real concern.
 - If libsrt cannot install the listen callback at startup, Goryu logs
-  `srt_listen_callback: ...` and runs without these lines.
+  `srt_listen_callback: ...` and exits.
 
 A fail2ban filter for a systemd journal (`/etc/fail2ban/filter.d/goryu.conf`):
 

@@ -29,13 +29,14 @@ Goryu can serve.
 
 | File | Role |
 |---|---|
-| `goryu.c` | Entry point: the listener, the accept loop, shutdown order |
+| `goryu.c` | Entry point: the publisher port, what becomes of a connection to it, shutdown order |
+| `srt_listener.c` | A port that accepts SRT callers, used by the publisher port and the reader port: opening it, accepting without blocking, and what an error that stays costs (a pause, a few log lines). Each port brings its own options and handshake hook |
 | `session.c` | One session thread: the order a session lives in (open the input, ask the publish hook, claim the stream, one receive loop that passes the stream on to the output or the readers, release) |
 | `input.c`, `srt_input.c` | A session's connection to the publisher: its streamid, bonded or plain, the receive and what it comes to (data, idle, closed, failed), and where a failure is told. `input.c` runs without libsrt through a small transport; `srt_input.c` is the libsrt one, where libsrt's error codes are sorted ([ADR 0017](../adr/0017-the-input-owns-the-publisher-connection.md)) |
 | `output.c`, `srt_output.c` | A session's connection to the downstream: connect, [retry](../3-operations/1-reliability.md#downstream-retry) after every failed connect or send, the healthy period, and keeping the tracker and the stream's telemetry in step. `output.c` runs without libsrt through a small transport; `srt_output.c` is the libsrt one ([ADR 0016](../adr/0016-the-output-owns-the-downstream-connection.md)) |
 | `publish_hook.c` | Asks the operator's [publish hook](../2-usage/1-configuration.md#publish-hook) over HTTP whether a new publisher may go on, and whether a running session may reconnect, under one deadline for connect, send and reply, and logs a refusal or a failure. Looks up its address once, at startup. Runs without libsrt ([ADR 0020](../adr/0020-ask-a-publish-hook-before-a-new-publisher-claims-its-stream.md)) |
 | `readers.c` | Serve mode's [readers](../3-operations/1-reliability.md#readers): the reader table, who is fed by which session, the waiting and slow limits, the log lines. Runs without libsrt through a small transport ([ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md)) |
-| `reader_server.c` | The libsrt side of it: the loopback listener, the reader thread and the transport |
+| `reader_server.c` | The libsrt side of it: the reader port, the reader thread and the transport |
 | `tracker.c` | A session's place in the relay: its slot, its sockets (so one thread can close another's and the sampler never reads a closed socket), the streamid it holds, the duplicate-publisher wait and takeover, and the one release every session ends with |
 | `stream_state.c` | The shared, mutex-protected telemetry per stream, at the session's slot (begun and ended by the tracker); the process-level `lastError` |
 | `stats.c` | The libsrt side of telemetry: reads a session's counters into a plain sample and applies no rule |
@@ -70,9 +71,9 @@ send never meets a closed socket and never waits for a close. When a send fails,
 only marks the reader. The status thread copies the table under the table lock alone.
 `readers.h` has the details.
 
-## Listener
+## Publisher port
 
-A single SRT socket is bound with `SRTO_GROUPCONNECT=1` (`mode=listener`,
+One SRT socket is bound with `SRTO_GROUPCONNECT=1` (`mode=listener`,
 `transtype=live`, `latency=240` ms). That lets an encoder connect several
 redundant legs as one socket group. libsrt merges and deduplicates packets
 across legs before Goryu sees them, so Goryu reads one MPEG-TS stream per

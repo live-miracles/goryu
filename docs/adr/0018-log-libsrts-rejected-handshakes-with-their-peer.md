@@ -13,6 +13,6 @@ libsrt 1.5.6 calls the listen callback before it checks the key, so the callback
 
 ## Consequences
 
-The match depends on libsrt's message text. The libsrt commit is pinned and the e2e passphrase scenarios fail if the text changes (the unit tests use fixed strings and cannot notice); update the patterns when libsrt is bumped. The lines have their own window of 10 per second with a suppression summary, so a flood from many addresses can leave some unlogged. If installing the callback fails, the relay still starts and says so.
+The match depends on libsrt's message text. The libsrt commit is pinned and the e2e passphrase scenarios fail if the text changes (the unit tests use fixed strings and cannot notice); update the patterns when libsrt is bumped. The lines have their own window of 10 per second with a suppression summary, so a flood from many addresses can leave some unlogged. If installing the callback fails, the relay says so and does not start: libsrt refuses it only for a socket that is gone or already listening, and the reader port needs it to refuse groups.
 
 The [reader port](0021-serve-readers-as-an-alternative-to-forwarding.md) adds `reason=group`. libsrt turns a group away from a listener that takes none without calling the callback or writing an error line, so that listener accepts groups and its callback refuses them, writing the line itself.

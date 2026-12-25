@@ -77,7 +77,7 @@ each header have the detail. Where to start:
   `reader_server.c` (libsrt, the reader thread).
 - **Status API:** `stats.c` (reads libsrt) → `telemetry.c` (the rules) → `stream_state.c` →
   `status_json.c` → `status_api.c`. Serve mode's readers come from `readers_snapshot`.
-- **Startup and shutdown:** `goryu.c`, `relay_config.c` (goryu.json).
+- **Startup and shutdown:** `goryu.c`, `relay_config.c` (goryu.json), `srt_listener.c` (both ports).
 - **Limits and timeouts:** `relay_common.h`.
 
 Not visible from the files themselves:
