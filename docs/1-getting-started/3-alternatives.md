@@ -12,6 +12,9 @@ sends and what your server accepts.
 | SRTLA | Any plain SRT server | `srtla_rec`, not Goryu |
 | A vendor bonding protocol | The vendor's receiver | Not Goryu |
 
+CPU, memory and number of readers next to SRS and MediaMTX are in
+[Benchmarks](../4-reference/4-benchmarks.md).
+
 ## If your server can accept bonded SRT itself
 
 Then you do not need a relay. [Nimble Streamer](https://softvelum.com/2024/07/deliver-receive-srt-bonded-streams/)

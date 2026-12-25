@@ -43,6 +43,7 @@ A change to one of these updates its page in the same diff:
 | Config fields, command line | `docs/2-usage/1-configuration.md` |
 | Sender and server recipes, tested versions | `docs/2-usage/2-sending-bonded-srt.md`, `docs/2-usage/3-downstream-servers.md`; claiming a new server works means the test was re-run |
 | Modules, threads, session table, stats collection | `docs/4-reference/2-architecture.md` |
+| Benchmark script, or its results re-measured | `docs/4-reference/4-benchmarks.md`, with the date, versions and hardware |
 | Build, CI, release, pinned inputs | `docs/4-reference/3-development.md` |
 
 - Text the change makes wrong is removed or corrected, not appended to.

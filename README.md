@@ -12,7 +12,7 @@ _Goryu (合流, "confluence"): many network paths, one stream._
 
 **A tiny SRT server with bonding.** SRT bonding sends one stream over several network links (two uplinks, two SIMs) so a failing link doesn't drop the stream. Goryu accepts a bonded group, or a plain single-link SRT caller, on one port and merges the legs into one deduplicated stream. What happens next is your choice:
 
-- **Serve it:** programs on the same host [read the streams from Goryu](docs/2-usage/1-configuration.md#serving-readers) over SRT.
+- **Serve it:** programs on the same host [read the streams from Goryu](docs/2-usage/1-configuration.md#serving-readers) over SRT ([benchmarks](docs/4-reference/4-benchmarks.md) next to SRS and MediaMTX).
 - **Relay it:** Goryu forwards ordinary SRT to your server under the same `streamid`. This adds bonding in front of SRS, MediaMTX and Restreamer's engine (datarhei Core), which reject a bonded group on their own.
 
 <p align="center"><img src=".github/assets/how-it-works.svg" alt="Without Goryu a bonded SRT group over two links is rejected by SRS, MediaMTX and Restreamer. With Goryu in between, the legs are merged and one plain SRT stream is accepted." width="900" /></p>

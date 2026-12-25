@@ -23,8 +23,11 @@ bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
 bash scripts/test-links.sh   # bonded input over links with loss, jitter and an outage
 bash scripts/test-load.sh    # 100 readers in serve mode; long, not in CI
+bash scripts/benchmark.sh quick # Goryu, SRS and MediaMTX as SRT servers; see Benchmarks
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
+
+[Benchmarks](4-benchmarks.md) describes `benchmark.sh`; it is run by hand, not in CI.
 
 `run.sh` honours `GORYU_PATH`, `GORYU_LIB_DIR` and `GORYU_CONFIG_PATH`. The smoke
 test checks that a call with no arguments prints the usage text and fails, that

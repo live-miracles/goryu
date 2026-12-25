@@ -186,6 +186,8 @@ with plain input:
   at 10 Mbit/s); at 1.6 Gbit/s every reader of every stream lost packets. Smaller packets
   than the usual 1316 bytes lower the limit, since the cost is per packet. Watch that thread
   (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
+- **A faster core raises it.** On a server CPU, 200 readers at 10 Mbit/s lost nothing and 225 all lost
+  packets; see [Benchmarks](../4-reference/4-benchmarks.md).
 - **A hot CPU lowers the limit.** The same test on that laptop, when heat had cut its clock
   from 3.4 to about 2.5 GHz, kept that thread at 90 to 100 % of a core. In one run every reader lost
   1.5 % of the packets, in others all of them fell behind and were closed as too slow. v4.0.0 did the

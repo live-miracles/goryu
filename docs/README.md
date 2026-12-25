@@ -21,6 +21,7 @@
 - [Status API](4-reference/1-status-api.md): the loopback JSON endpoint and every field in it
 - [Architecture](4-reference/2-architecture.md): threads, session table, how stats are collected
 - [Development](4-reference/3-development.md): build, tests, versioning and releases
+- [Benchmarks](4-reference/4-benchmarks.md): serve mode next to SRS and MediaMTX, and how to run the comparison
 
 ## Decisions
 
