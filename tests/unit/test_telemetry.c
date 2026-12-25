@@ -335,6 +335,74 @@ static void test_the_output_is_reported_only_when_it_was_read(void) {
     CHECK(!output_latency_reportable(&g_state) && !output_rtt_reportable(&g_state));
 }
 
+/* ---- rates ---- */
+
+/* 1,000,000 bytes in 2 s are 4 Mbit/s; libsrt's average says 9 throughout. */
+static void test_a_rate_is_that_since_the_last_reading(void) {
+    reset();
+    stats_sample_t s = plain_sample(1000);
+    s.in.recv_rate_mbps = 9.0;
+    s.in.recv_bytes_total = 5000000;
+    s.have_out = 1;
+    s.out.send_rate_mbps = 9.0;
+    s.out.sent_bytes_total = 7000000;
+    apply(&s);
+    CHECK(g_state.input.recv_rate_mbps == 9.0 && g_state.output.send_rate_mbps == 9.0);
+
+    s.taken_at_ms = 3000;
+    s.in.recv_bytes_total += 1000000;
+    s.out.sent_bytes_total += 500000;
+    apply(&s);
+    CHECK(g_state.input.recv_rate_mbps == 4.0 && g_state.output.send_rate_mbps == 2.0);
+
+    s.taken_at_ms = 4000; /* nothing came since */
+    apply(&s);
+    CHECK(g_state.input.recv_rate_mbps == 0.0 && g_state.output.send_rate_mbps == 0.0);
+}
+
+static void test_a_leg_has_its_own_rate(void) {
+    reset();
+    stats_sample_t s = group_sample(1000);
+    s.legs[0].counters.recv_rate_mbps = s.legs[1].counters.recv_rate_mbps = 9.0;
+    s.legs[0].counters.recv_bytes_total = 1000;
+    s.legs[1].counters.recv_bytes_total = 9000000;
+    apply(&s);
+    stats_sample_t next = group_sample(2000);
+    next.legs[0] = s.legs[1]; /* listed in another order */
+    next.legs[1] = s.legs[0];
+    next.legs[0].counters.recv_bytes_total += 250000;
+    apply(&next);
+    CHECK(g_state.legs[0].counters.recv_rate_mbps == 2.0);
+    CHECK(g_state.legs[1].counters.recv_rate_mbps == 0.0);
+
+    next.taken_at_ms = 3000;
+    next.legs[0].port = 40009; /* reconnected: another connection */
+    apply(&next);
+    CHECK(g_state.legs[0].counters.recv_rate_mbps == 9.0);
+}
+
+/* A new downstream connection counts from 0, and may soon have sent more than the last one. */
+static void test_a_new_output_does_not_continue_the_old_ones_rate(void) {
+    reset();
+    stats_sample_t s;
+    memset(&s, 0, sizeof s);
+    s.taken_at_ms = 1000;
+    s.have_out = 1;
+    s.out.send_rate_mbps = 3.0;
+    s.out.sent_bytes_total = 1000;
+    apply(&s);
+    s.taken_at_ms = 2000;
+    s.out.sent_bytes_total = 500;
+    apply(&s);
+    CHECK(g_state.output.send_rate_mbps == 3.0);
+
+    g_state.have_output_counters = 0; /* what a lost connection does */
+    s.taken_at_ms = 3000;
+    s.out.sent_bytes_total = 900000;
+    apply(&s);
+    CHECK(g_state.output.send_rate_mbps == 3.0);
+}
+
 /* ---- bonded leg events, which are logged ---- */
 
 static int has_event(int joined, const char *ip, int port) {
@@ -463,6 +531,9 @@ int main(void) {
     test_a_leg_that_could_not_be_read_is_listed_without_numbers();
     test_an_address_that_fills_its_buffer_is_still_terminated();
     test_the_output_is_reported_only_when_it_was_read();
+    test_a_rate_is_that_since_the_last_reading();
+    test_a_leg_has_its_own_rate();
+    test_a_new_output_does_not_continue_the_old_ones_rate();
     test_legs_joining_and_leaving_are_reported_once();
     test_a_failed_group_read_is_not_every_leg_leaving();
     test_a_flapping_leg_is_limited_and_summarised();

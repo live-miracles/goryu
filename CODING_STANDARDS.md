@@ -6,7 +6,7 @@ What a reviewer checks in a diff. How to work in the repository is in
 ## Logging
 
 - Use `relay_logf` and the existing `key=value` style (`streamid=`, `peer=`, `reason=`,
-  `duration_ms=`). It timestamps the line and writes control characters as `?`, so a
+  `duration_ms=`). It timestamps the line and writes control characters and invalid UTF-8 as `?`, so a
   caller's streamid cannot forge one; nothing writes to stderr around it,
   `perror` included (`scripts/check-calls.sh`; the usage text is the exception).
 - Anything that can repeat per packet or per failure is bounded, with a `LOG_LIMIT`

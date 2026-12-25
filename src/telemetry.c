@@ -113,6 +113,36 @@ static int collect_leg_events(relay_stream_state_t *st, const leg_reading_t *leg
     return kept;
 }
 
+/* The rate between two readings of one connection. libsrt's own figure is the average since the
+ * connection began, because Goryu never clears its counters (the totals would restart): after
+ * hours it hardly moves when a link stops, or when a backup leg takes over. It is kept where
+ * there is nothing to compare with: the first reading, or a total that went back, which is a new
+ * connection. */
+static double rate_mbps(long long bytes_before, long long before_ms, long long bytes,
+                        long long now_ms, double average) {
+    if (before_ms <= 0 || now_ms <= before_ms || bytes < bytes_before) return average;
+    return (double)(bytes - bytes_before) * 8.0 / 1000.0 / (double)(now_ms - before_ms);
+}
+
+/* `before` is the connection's last reading, or NULL. */
+static void take_over(srt_counters_t *c, const srt_counters_t *before, long long now) {
+    c->read_at_ms = now;
+    if (!before) return;
+    c->recv_rate_mbps = rate_mbps(before->recv_bytes_total, before->read_at_ms, c->recv_bytes_total,
+                                  now, c->recv_rate_mbps);
+    c->send_rate_mbps = rate_mbps(before->sent_bytes_total, before->read_at_ms, c->sent_bytes_total,
+                                  now, c->send_rate_mbps);
+}
+
+static const srt_counters_t *leg_before(const relay_stream_state_t *st, const leg_reading_t *leg) {
+    for (int i = 0; i < st->leg_count; ++i) {
+        const leg_reading_t *old = &st->legs[i];
+        if (old->have_counters && old->port == leg->port && strcmp(old->ip, leg->ip) == 0)
+            return &old->counters;
+    }
+    return NULL;
+}
+
 void telemetry_apply(relay_stream_state_t *st, const stats_sample_t *sample,
                      telemetry_result_t *result) {
     const srt_counters_t *in = &sample->in;
@@ -125,7 +155,10 @@ void telemetry_apply(relay_stream_state_t *st, const stats_sample_t *sample,
         legs[i] = sample->legs[i];
         legs[i].ip[sizeof legs[i].ip - 1] = '\0';
         /* A reading that failed has no figures, whatever the buffer held. */
-        if (!legs[i].have_counters) memset(&legs[i].counters, 0, sizeof legs[i].counters);
+        if (!legs[i].have_counters)
+            memset(&legs[i].counters, 0, sizeof legs[i].counters);
+        else
+            take_over(&legs[i].counters, leg_before(st, &legs[i]), sample->taken_at_ms);
     }
 
     /* The input's negotiated latency. A plain input has it in its own counters.
@@ -146,6 +179,7 @@ void telemetry_apply(relay_stream_state_t *st, const stats_sample_t *sample,
     st->input_read_ok = have_in;
     if (have_in) {
         srt_counters_t held = *in;
+        take_over(&held, &st->input, sample->taken_at_ms);
         /* The totals only ever move forward (max of old and new), so a reading taken
          * just after a leg dropped out cannot make one go backwards. */
         held.recv_total = max_ll(st->input.recv_total, in->recv_total);
@@ -157,7 +191,9 @@ void telemetry_apply(relay_stream_state_t *st, const stats_sample_t *sample,
         st->input_kind = is_group ? INPUT_GROUP : INPUT_PLAIN;
     }
     if (sample->have_out) {
-        st->output = sample->out;
+        srt_counters_t out = sample->out;
+        take_over(&out, st->have_output_counters ? &st->output : NULL, sample->taken_at_ms);
+        st->output = out;
         st->have_output_counters = 1;
     }
 

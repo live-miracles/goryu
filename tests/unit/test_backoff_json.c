@@ -145,6 +145,28 @@ static void test_escaping(void) {
     ESC("x\",\"pid\":1,\"y\":\"", "x\\\",\\\"pid\\\":1,\\\"y\\\":\\\"");
 }
 
+static void w_bytes(FILE *f) {
+    int first = 1;
+    json_str_bytes(f, &first, "s", "cam\xff\"\xc3");
+}
+
+/* What is not UTF-8 is replaced byte by byte, and what follows it is kept. */
+static void test_escaping_invalid_utf8(void) {
+    ESC("cam\xff", "cam\\ufffd");
+    ESC("\x80z", "\\ufffdz");
+    ESC("a\xc3", "a\\ufffd");                                /* cut short at the end */
+    ESC("a\xc3\"b", "a\\ufffd\\\"b");                        /* and before a quote */
+    ESC("\xe2\x9cz", "\\ufffd\\ufffdz");                     /* two of three bytes */
+    ESC("\xc0\xaf", "\\ufffd\\ufffd");                       /* overlong */
+    ESC("\xe0\x9f\xbf", "\\ufffd\\ufffd\\ufffd");            /* overlong */
+    ESC("\xed\xa0\x80", "\\ufffd\\ufffd\\ufffd");            /* a surrogate */
+    ESC("\xf4\x90\x80\x80", "\\ufffd\\ufffd\\ufffd\\ufffd"); /* above U+10FFFF */
+    ESC("\xf0\x9f\x8e\xa5 \xf4\x8f\xbf\xbf", "\xf0\x9f\x8e\xa5 \xf4\x8f\xbf\xbf"); /* valid */
+    char *r = capture(w_bytes); /* the hook gets the bytes */
+    CHECK_STR(r, "\"s\":\"cam\xff\\\"\xc3\"");
+    free(r);
+}
+
 static void test_escaping_long_string(void) {
     char *long_s = malloc(100001);
     memset(long_s, '"', 100000);
@@ -271,6 +293,7 @@ int main(void) {
     test_retry_failure_after_the_healthy_period_starts_over();
     test_retry_connect_failures_without_a_connection();
     test_escaping();
+    test_escaping_invalid_utf8();
     test_escaping_long_string();
     test_object_commas_and_types();
     test_optional_values();

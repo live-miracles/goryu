@@ -65,6 +65,14 @@ static void test_utf8_is_kept(void) {
     CHECK_STR(written() + 26, "streamid=caméra/日本\n");
 }
 
+/* Either makes journalctl hide the whole line. */
+static void test_what_is_not_utf8_and_c1_controls_are_replaced(void) {
+    relay_logf("streamid=%s\n", "hid\xff"
+                                "den \xc2\x9b"
+                                "31m \xe2\x9c");
+    CHECK_STR(written() + 26, "streamid=hid?den ??31m ??\n");
+}
+
 /* A line longer than the buffer is cut and still ends the line. */
 static void test_a_long_line_is_cut_and_still_ends(void) {
     char big[10000];
@@ -85,6 +93,7 @@ int main(void) {
     test_a_newline_in_a_value_cannot_start_a_line();
     test_every_control_character_is_replaced();
     test_utf8_is_kept();
+    test_what_is_not_utf8_and_c1_controls_are_replaced();
     test_a_long_line_is_cut_and_still_ends();
     remove(g_path);
     TEST_SUMMARY("test_log");

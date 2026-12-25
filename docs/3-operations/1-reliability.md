@@ -310,7 +310,8 @@ Rejected handshake peer=10.0.1.20:51234 reason=passphrase streamid=camera1/main
 ```
 
 - `peer` is the caller's address and port, `streamid` what it asked for (empty if
-  none, and cleaned of control characters like every log line).
+  none, and cleaned like every log line: a control character or a byte that is not UTF-8 is
+  written as `?`).
 - `reason=passphrase`: the key exchange failed (a wrong passphrase).
   `reason=encryption`: one side encrypts and the other does not (a caller with no
   passphrase; also a caller that sends one to a Goryu whose `passphrase` is empty).

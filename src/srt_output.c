@@ -14,7 +14,9 @@
  * reason are at hand. */
 
 /* Records a failed connect in the process error, the log and err. The reject reason,
- * when libsrt gives one, is part of all three. */
+ * when libsrt gives one, is part of all three. lastError holds LAST_ERROR_MAX bytes, about one
+ * streamid of the longest kind, so there the streamid comes last or, for the stream's own, not
+ * at all: it used to push the reason out. */
 static void report_connect_failure(SRTSOCKET sock, const output_target_t *target,
                                    const char *streamid, char *err, size_t err_sz) {
     char out_ip[INET6_ADDRSTRLEN] = "?";
@@ -36,11 +38,11 @@ static void report_connect_failure(SRTSOCKET sock, const output_target_t *target
     }
 
     if (err && err_sz > 0) {
-        snprintf(err, err_sz, "srt_connect target=%s:%d streamid=%s: %s%s", out_ip, out_port,
-                 streamid_or_empty(streamid), error_text, detail);
+        snprintf(err, err_sz, "srt_connect target=%s:%d: %s%s", out_ip, out_port, error_text,
+                 detail);
     }
-    set_last_errorf("srt_connect target=%s:%d streamid=%s: %s%s", out_ip, out_port,
-                    streamid_or_empty(streamid), error_text, detail);
+    set_last_errorf("srt_connect target=%s:%d: %s%s streamid=%s", out_ip, out_port, error_text,
+                    detail, streamid_or_empty(streamid));
     relay_logf("srt_connect failed target=%s:%d streamid=%s error=\"%s\"%s\n", out_ip, out_port,
                streamid_or_empty(streamid), error_text, log_suffix);
 }

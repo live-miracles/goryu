@@ -2,7 +2,10 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <string.h>
 #include <time.h>
+
+#include "utf8.h"
 
 /* The longest line written; a longer one is cut and still ends with its newline. The
  * longest streamid Goryu keeps is 1023 bytes, so no line it writes comes near it. */
@@ -16,7 +19,9 @@
  * A line can carry text the caller of the relay chose: the streamid, from anyone who
  * can connect. A newline in it would end the line and start one that looks like the
  * relay's own, and an escape sequence would reach whoever reads the log on a terminal,
- * so every control character except the final newline is written as '?'. The line goes
+ * so every control character except the final newline is written as '?', and so is a byte that
+ * is not UTF-8: journalctl shows a line with either as "[NNB blob data]", which would hide the
+ * peer of a refused caller. The line goes
  * out in one write, so lines from two threads do not interleave. */
 void relay_logf(const char *fmt, ...) {
     struct timespec ts;
@@ -38,9 +43,15 @@ void relay_logf(const char *fmt, ...) {
         len = sizeof line - 1;
         line[len - 1] = '\n';
     }
-    for (size_t i = 0; i < len; ++i) {
-        unsigned char c = (unsigned char)line[i];
-        if ((c < 0x20 && !(c == '\n' && i == len - 1)) || c == 0x7f) line[i] = '?';
+    line[len] = '\0';
+    for (size_t i = 0; i < len;) {
+        const unsigned char *c = (const unsigned char *)&line[i];
+        int char_len = utf8_char_len(&line[i]);
+        int control = (c[0] < 0x20 && !(c[0] == '\n' && i == len - 1)) || c[0] == 0x7f ||
+                      (char_len == 2 && c[0] == 0xc2 && c[1] < 0xa0); /* U+0080 to U+009F */
+        size_t step = char_len > 0 ? (size_t)char_len : 1;
+        if (control || char_len == 0) memset(&line[i], '?', step);
+        i += step;
     }
     fwrite(line, 1, len, stderr);
 }

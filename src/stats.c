@@ -17,6 +17,7 @@ static void copy_counters(srt_counters_t *dst, const SRT_TRACEBSTATS *src) {
     dst->rtt_ms = src->msRTT;
     dst->recv_total = src->pktRecvTotal;
     dst->recv_unique_total = src->pktRecvUniqueTotal;
+    dst->recv_bytes_total = (long long)src->byteRecvTotal;
     dst->recv_loss_total = src->pktRcvLossTotal;
     dst->recv_drop_total = src->pktRcvDropTotal;
     dst->recv_retrans_total = src->pktRcvRetrans;
@@ -28,6 +29,7 @@ static void copy_counters(srt_counters_t *dst, const SRT_TRACEBSTATS *src) {
     dst->reorder_distance = src->pktReorderDistance;
     dst->rcv_buf_ms = src->msRcvBuf;
     dst->sent_total = src->pktSentTotal;
+    dst->sent_bytes_total = (long long)src->byteSentTotal;
     dst->send_loss_total = src->pktSndLossTotal;
     dst->send_drop_total = src->pktSndDropTotal;
     dst->send_retrans_total = src->pktRetransTotal;

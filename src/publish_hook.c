@@ -83,7 +83,7 @@ static char *build_request(const publish_hook_t *hook, const char *streamid, con
     if (!f) return NULL;
     int first = 1;
     fputc('{', f);
-    json_str(f, &first, "streamid", streamid);
+    json_str_bytes(f, &first, "streamid", streamid);
     json_str(f, &first, "ip", ip);
     fputc('}', f);
     if (fclose(f) != 0) {
