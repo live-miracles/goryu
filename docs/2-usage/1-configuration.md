@@ -60,6 +60,8 @@ group connections enabled, and the downstream connection is a caller with
 `transtype=live` and `latency=200` ms. The negotiated values are reported in the
 status API.
 
+A publisher's packets are passed on as they are, up to libsrt's live-mode limit of 1456 bytes.
+
 ## Serving readers
 
 One Goryu process either forwards every stream to a downstream or serves it to local

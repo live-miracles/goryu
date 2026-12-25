@@ -17,7 +17,10 @@
  *                 [--reconnect SECONDS]
  *                 [--type broadcast|backup|plain] [--weights W,W,...]
  *                 [--sequence KBPS] [--messages N] [--hold SECONDS]
- *                 [--burst N --pause SECONDS] [--full 1]
+ *                 [--burst N --pause SECONDS] [--full 1] [--large 1]
+ *
+ * --large 1 pads every message to 1456 bytes, the most libsrt sends in live mode and more than
+ * its default allows.
  *
  * --type backup sends a main/backup group: the leg with the highest weight (from
  * --weights, one per leg in --locals order) carries the stream and the others stay
@@ -186,6 +189,7 @@ int main(int argc, char **argv) {
     long long burst = 0;
     double pause_s = 0;
     int full = 0;
+    int large = 0;
 
     for (int i = 1; i + 1 < argc; i += 2) {
         const char *k = argv[i];
@@ -234,6 +238,8 @@ int main(int argc, char **argv) {
             pause_s = atof(v);
         else if (!strcmp(k, "--full"))
             full = atoi(v);
+        else if (!strcmp(k, "--large"))
+            large = atoi(v);
         else {
             fprintf(stderr, "bonded_caller: unknown option %s\n", k);
             return 2;
@@ -257,6 +263,11 @@ int main(int argc, char **argv) {
 
     /* Groups are live-only, so no SRTO_TRANSTYPE (libsrt rejects it on a group). */
     if (streamid[0]) srt_setsockflag(group, SRTO_STREAMID, streamid, (int)strlen(streamid));
+    if (large) {
+        int payload = TS_LARGE_MESSAGE;
+        if (srt_setsockflag(group, SRTO_PAYLOADSIZE, &payload, sizeof payload) == SRT_ERROR)
+            die("SRTO_PAYLOADSIZE");
+    }
     if (latency >= 0) srt_setsockflag(group, SRTO_LATENCY, &latency, sizeof latency);
     if (passphrase[0]) {
         int keylen = 16;
@@ -311,7 +322,7 @@ int main(int argc, char **argv) {
     int flap_done = 0, flap_leg_up = 1;
     double next_flap_at = flap_interval;
     double next_reconnect_at = reconnect;
-    char buf[TS_CHUNK];
+    char buf[TS_LARGE_MESSAGE];
     long long sent = 0;
     uint64_t run = (uint64_t)getpid() << 32 | (uint64_t)(start * 1000);
     unsigned cc = 0;
@@ -366,9 +377,10 @@ int main(int argc, char **argv) {
             n = (size_t)numbered_ts_write((unsigned char *)buf,
                                           numbered_ts_packets((uint64_t)sent, full), run,
                                           (uint64_t)sent, numbered_ts_now(), &cc);
+            if (large) n = (size_t)numbered_ts_pad((unsigned char *)buf, (int)n);
             due += (double)n * 8 / 1000 / sequence_kbps;
         } else {
-            n = fread(buf, 1, sizeof buf, stdin);
+            n = fread(buf, 1, TS_CHUNK, stdin);
             if (n == 0) break;
         }
         if (srt_sendmsg2(group, buf, (int)n, NULL) == SRT_ERROR) die("srt_sendmsg2");

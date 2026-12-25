@@ -591,6 +591,27 @@ scenario_forward() {
     check "close is logged with a reason" log_has "Connection closed .* reason=input_disconnected" "$WORK/g.log"
 }
 
+# A publisher may send up to 1456 bytes in a packet, more than libsrt lets out by default. The
+# downstream is a second relay that serves, so both modes carry them and every byte is checked.
+large_packets() { # large_packets <plain|bonded>
+    local reader_port=$((OUT + 3)) status2=$((OUT + 4))
+    write_config "$WORK/c.json" ""
+    printf '{"input_host":"127.0.0.1","input_port":%d,"status_port":%d,"passphrase":"","reader_port":%d}\n' \
+        "$OUT" "$status2" "$reader_port" >"$WORK/serve.json"
+    LD_LIBRARY_PATH="$LIB_DIR" "$BIN" "$WORK/serve.json" >"$WORK/serve.log" 2>&1 &
+    PIDS+=("$!")
+    check "the serving relay is up" wait_for 5 log_has "Status HTTP listening" "$WORK/serve.log"
+    start_goryu "$WORK/c.json" "$WORK/g.log"
+    OUT="$reader_port" start_readers all demo/large
+    start_numbered "$1" demo/large 1500 --large 1
+    check "the publisher sends all 1500 messages" exited_within "$PUB_PID" 30
+    sleep 1 # the latency of both relays and the report's interval
+    check "every 1456-byte message arrives whole" readers_are all "$WHOLE and .messages == 1500"
+    check "the downstream connection never failed" log_lacks "Output send retry" "$WORK/g.log"
+}
+scenario_large_packets() { ports 84; large_packets plain; }
+scenario_bonded_large_packets() { ports 85; large_packets bonded; }
+
 scenario_downstream_down() {
     ports 3
     write_config "$WORK/c.json" ""
@@ -2158,7 +2179,7 @@ scenario_bonded_link_late() {
 
 # --- run --------------------------------------------------------------------
 
-ALL=(cli bad_config unknown_key output_passphrase forward downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
+ALL=(cli bad_config unknown_key output_passphrase forward large_packets bonded_large_packets downstream_down downstream_drops duplicate takeover two_streams passphrase sigterm
     status_idle_client shutdown_silent silent churn bonded bonded_legs bonded_flap bonded_backup bonded_duplicate bonded_takeover bonded_passphrase bonded_silent bonded_shutdown
     bonded_abrupt_end status_small_stack hook hook_off hook_down hook_takeover hook_shutdown bonded_hook bonded_hook_takeover
     hook_revoked hook_down_reconnect hook_stall hook_reconnect_shutdown bonded_hook_revoked bonded_hook_down_reconnect bonded_hook_stall
