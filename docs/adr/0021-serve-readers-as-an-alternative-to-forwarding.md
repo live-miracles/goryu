@@ -19,6 +19,8 @@ So a reader is too slow while it keeps losing packets: each reading of its count
 - **Closing a failed reader in the session thread that noticed.** `srt_close` can take long, and two threads would then close readers. The session only marks the reader, and the reader thread closes it.
 - **Readers on the publisher port**, told apart by a mode in the streamid, as SRS does. Goryu would have to parse streamids, which it does nowhere, and readers would share the port that is open to the internet, its passphrase and its 256 places. A separate port also lets the loopback address do the access control.
 - **Starting a reader at the last keyframe.** Goryu would have to parse MPEG-TS and keep a group of pictures per stream. A reader starts at the live point, as with SRS's SRT.
+- **Closing slow readers one at a time**, so that an overload costs some readers and not all of them. When the sending thread is overloaded every reader loses packets, so all of them reach the 10 s together and are closed together. Closing a few at a time would help only if they stayed away: one that reconnects brings its load back with a new 10 s, while the others go on losing packets. Goryu also cannot tell which reader is slow itself and which suffers from the overload, so it could close a good one and keep a frozen one. This was reasoned, not tried.
+- **A configurable limit on readers.** The right number depends on the bitrate, the packet size and the CPU, so it is easily set wrong, and a hot CPU changes it.
 
 ## Consequences
 

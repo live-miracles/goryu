@@ -188,6 +188,11 @@ with plain input:
   (`SRT:SndQ` in `top -H`) before you go beyond what is tested.
 - **A faster core raises it.** On a server CPU, 200 readers at 10 Mbit/s lost nothing and 225 all lost
   packets; see [Benchmarks](../4-reference/4-benchmarks.md).
+- **Past the limit all readers go, not only the last to join.** They share that thread, so all of
+  them lose packets, and after 10 s all are closed as too slow. Closing only some would not help
+  while closed readers reconnect
+  ([ADR 0021](../adr/0021-serve-readers-as-an-alternative-to-forwarding.md#considered-options)).
+  Stay below the limit, and watch `packetsDropped` in the status API.
 - **A hot CPU lowers the limit.** The same test on that laptop, when heat had cut its clock
   from 3.4 to about 2.5 GHz, kept that thread at 90 to 100 % of a core. In one run every reader lost
   1.5 % of the packets, in others all of them fell behind and were closed as too slow. v4.0.0 did the
