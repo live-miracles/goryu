@@ -14,12 +14,13 @@ What a reviewer checks in a diff. How to work in the repository is in
   at 20 lines/s process-wide
   ([ADR 0007](docs/adr/0007-cap-libsrt-log-output-process-wide.md)); its log level stays at
   errors only.
+- Streamids and peer addresses are logged unredacted, a passphrase never: a config error names the key
+  and the passphrase's length. The publish hook's URL may hold a token, so log its host and port only.
 - An error is either logged or put in `lastError` (the process's or the stream's). One that is
   tolerated says why.
 
 ## Code
 
-- Each header includes what it uses.
 - Numbers in text are never read with the `atoi` family, which reads `abc` as 0
   (`scripts/check-calls.sh`); `parse_number` in `relay_config.c` is one that checks.
 - A timeout, cap or backoff has its reason written down: the incident or measurement behind

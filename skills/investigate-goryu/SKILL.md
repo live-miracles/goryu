@@ -1,6 +1,6 @@
 ---
 name: investigate-goryu
-description: Inspect a deployed Goryu relay read-only to explain an incident, a warning or a user report - the loopback status API, journald, service state and deployed version. Use when asked what happened to a stream, why an encoder or downstream misbehaved, or to check a relay's health. NOT for restarting, redeploying or changing its config.
+description: Inspect a deployed Goryu read-only through its status API and journald. Use when asked what happened to a stream, why an encoder, reader or downstream misbehaved, or to check its health. NOT for restarting, redeploying or changing its config.
 ---
 
 # Investigate a deployed Goryu (read-only)
@@ -17,8 +17,6 @@ A relay may be carrying a live stream. Look, don't touch.
   (usually stream keys), encoder IPs and ports, and downstream addresses. The
   config contains the SRT passphrase: don't `cat` `goryu.json`; query a field only if
   the question needs it, and never repeat the passphrase.
-- Keep output small: filter with `jq`, `grep`, `tail`, `cut -c1-300` instead of
-  dumping whole responses or journals into the conversation.
 - The status port is loopback-only, so run these on the relay's own host (over the
   user's SSH). If you can't get there, ask the user to run the commands and paste
   the output. For a Bunryu deployment, host access and layout are in that repo's
@@ -37,7 +35,7 @@ A relay may be carrying a live stream. Look, don't touch.
 
 ```bash
 systemctl is-active goryu.service
-sudo journalctl -u goryu.service --since '-1 hour' --no-pager | tail -100 | cut -c1-300
+sudo journalctl -u goryu.service --since '-1 hour' --no-pager | tail -n 100 | cut -c1-300
 
 # one line per stream
 curl -s http://127.0.0.1:8081/status | jq -c '.streamStates[] |
@@ -85,16 +83,10 @@ Field meanings and null rules: [Status API](../../docs/4-reference/1-status-api.
 
 ## Method
 
-1. Pin the time window, the streamid and the host's local time zone.
-2. Check the deployed version; the relay often lags `master`, so a behavior in the
-   logs may be fixed or changed in the repo.
-3. Read the transitions around the window first (accept, retry, close), then the
-   status counters.
-4. Separate what the logs and status show from what you infer, and say what you
-   could not see. A status snapshot is the present only; counters before a restart
-   are gone, and the journal is the only history.
-5. If the finding should be kept, write it without secrets: replace stream keys
-   with `<redacted-streamid>`, passphrases with `<redacted-srt-passphrase>`, and
-   encoder addresses with `<redacted-ip>`. Keep non-secret parts (a `keyNN_` prefix,
-   a bare downstream hostname). Before staging, grep the new text for `streamid`,
-   `passphrase`, `srt://`, and IPv4/IPv6 patterns and justify each hit.
+1. Pin the time window, the streamid and the host's time zone.
+2. Check the deployed version: it often lags `master`, so a behavior in the logs may already be fixed.
+3. Read the transitions around the window first (accept, retry, close), then the counters. Counters
+   from before a restart are gone; the journal is the only history.
+4. Separate what the logs show from what you infer, and say what you could not see.
+5. A finding written down has no secrets: `<redacted-streamid>`, `<redacted-srt-passphrase>`,
+   `<redacted-ip>`. Before staging, grep it for `streamid`, `passphrase`, `srt://` and IP addresses.

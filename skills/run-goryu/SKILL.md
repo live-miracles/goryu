@@ -1,43 +1,32 @@
 ---
 name: run-goryu
-description: Build Goryu locally and run an isolated instance (own ports, local downstream, ffmpeg publisher) to check forwarding, the status API, downstream retry and duplicate-publisher handling, or to run the smoke test. Use to verify a change to src/ or the scripts in a real process. Does not touch any deployed relay.
+description: Build Goryu and run an isolated local instance with a downstream and plain or bonded publishers, or its automated tests. Use to verify a change to src/ or the scripts in a real process. For a deployed relay use investigate-goryu.
 ---
 
 # Run Goryu locally
 
-Paths are relative to the repo root. Everything below was run on a dev machine
-with Docker, `ffmpeg` (system build, with `srt`), `curl` and `jq`.
+Paths are relative to the repo root. Needs Docker, `ffmpeg` with SRT, `curl` and `jq`.
 
 ## Build and smoke test
 
 ```bash
 bash scripts/build-local.sh      # Docker build; writes objs/goryu and objs/lib/
-LD_LIBRARY_PATH=objs/lib objs/goryu --version      # prints VERSION, e.g. v3.2.1
 bash scripts/smoke-test.sh       # rebuilds, starts from ./goryu.json, checks /status
-bash scripts/test-unit.sh        # unit tests, no Docker
 E2E_JOBS=4 bash scripts/test-e2e.sh               # end-to-end scenarios on spare ports, four at a time
 bash scripts/test-e2e.sh passphrase takeover      # or just some scenarios
 E2E_KEEP=/tmp/logs bash scripts/test-e2e.sh churn # and keep their full logs
-bash scripts/format.sh check     # CI's format job (drop `check` to rewrite files)
 ```
 
-`scripts/test-e2e.sh` automates most of what is described below and tests the binary
-in `objs/`; point `GORYU_PATH`/`GORYU_LIB_DIR` at another build to compare, for
-example the last release against your change. Use the manual steps to explore a
-failure interactively.
+`scripts/test-e2e.sh` automates most of what is below; use the manual steps to explore a failure.
+Point `GORYU_PATH` and `GORYU_LIB_DIR` at another build to compare, such as the last release.
 
 - `objs/goryu` alone fails with `cannot open shared object file: libsrt.so.1.5`.
   Set `LD_LIBRARY_PATH=objs/lib` on the goryu command only; exporting it for the
   shell breaks `curl` and others (they load the bundled libcrypto).
 - The smoke test uses the repo's `goryu.json` (ports 10081/10080/8081). Stop any
   real Goryu on those ports first, or it checks the wrong process and fails.
-- Docker pulls the pinned base image and clones libsrt, so the first build needs
-  the network. Later builds are cached.
 
 ## Isolated instance (plain SRT, end to end)
-
-Use ports that aren't the defaults, and a work dir outside the repo (it holds a
-config with whatever passphrase you pick).
 
 ```bash
 W=$(mktemp -d)                                         # scratch dir, not in the repo
@@ -69,14 +58,12 @@ the publisher stops, the log shows `Connection closed ... reason=input_disconnec
 and the stream leaves `activeStreamIds`. The downstream ffmpeg then exits with
 `Input/output error`; that is its reaction to the publish ending, not a fault.
 
-Clean up by killing the three jobs you started (`kill %1 %2 %3` in the same
-shell) and `rm -rf $W`. Don't use `pkill -f` with a broad pattern; it can match
-your own shell's command line.
+Clean up with `kill %1 %2 %3` in the same shell, not a broad `pkill -f`, which can match your own
+shell's command line.
 
 ## Failure cases worth running
 
-All of these are automated in `scripts/test-e2e.sh`; the descriptions say what to
-look for when you run one by hand. Compare against
+What to look for by hand; expected behaviour is in
 [Reliability](../../docs/3-operations/1-reliability.md).
 
 - **Downstream down** (skip step 1): the encoder stays connected, `outputConnected`
@@ -141,11 +128,7 @@ media, feed the caller a FIFO that has had one clip written and is kept open (se
 
 ## What this does not cover
 
-- Bad links: the legs here are loopback, so per-leg loss and retransmission are zero.
-  `bash scripts/test-links.sh` runs a bonded publisher over links with loss, jitter and an outage.
-  Bursts of loss, a link short of bandwidth and real interfaces need real links.
-- Load: `bash scripts/test-load.sh` runs 100 readers on one stream in serve mode, with each
-  kind of input; its header says how long it takes. Long soak and a real downstream with a publish hook of its own.
-- The system `ffmpeg` here is 8.x. Bunryu notes that ffmpeg 8 stalls pulling from SRS
-  over SRT; this local pair (ffmpeg to Goryu to ffmpeg) did not show that, but use
-  a 7.x build if you test against SRS.
+- Bad links: `bash scripts/test-links.sh` adds loss, jitter and an outage. Loss bursts, a link short of
+  bandwidth and real interfaces need real links.
+- Load: `bash scripts/test-load.sh` runs 100 readers on one stream; its header says how long it takes.
+- ffmpeg 8 stalls pulling SRT from SRS, though not from Goryu here: use 7.x to test against SRS.
