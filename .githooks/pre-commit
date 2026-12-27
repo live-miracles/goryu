@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The quick checks of CI, before a commit. Turn it on once per clone:
+#   git config core.hooksPath .githooks
+#
+# They read the working tree, not the index. The C checks run only when C files are committed, so
+# a documentation change needs no clang-format.
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+bash scripts/check-secrets.sh
+if ! git diff --cached --quiet -- 'src/*.[ch]' 'tests/*.[ch]'; then
+    bash scripts/check-calls.sh
+    bash scripts/format.sh check
+    # Exit code 2 is a missing build image: no reason to refuse a commit, CI lints it too.
+    rc=0
+    bash scripts/lint.sh || rc=$?
+    ((rc != 2)) || { echo "pre-commit: lint skipped" >&2; rc=0; }
+    exit "$rc"
+fi

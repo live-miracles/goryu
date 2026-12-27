@@ -11,7 +11,7 @@ Paths are relative to the repo root. Needs Docker, `ffmpeg` with SRT, `curl` and
 
 ```bash
 bash scripts/build-local.sh      # Docker build; writes objs/goryu and objs/lib/
-bash scripts/smoke-test.sh       # rebuilds, starts from ./goryu.json, checks /status
+bash scripts/smoke-test.sh       # rebuilds, starts on spare ports, checks /status
 E2E_JOBS=4 bash scripts/test-e2e.sh               # end-to-end scenarios on spare ports, four at a time
 bash scripts/test-e2e.sh passphrase takeover      # or just some scenarios
 E2E_KEEP=/tmp/logs bash scripts/test-e2e.sh churn # and keep their full logs
@@ -23,8 +23,6 @@ Point `GORYU_PATH` and `GORYU_LIB_DIR` at another build to compare, such as the 
 - `objs/goryu` alone fails with `cannot open shared object file: libsrt.so.1.5`.
   Set `LD_LIBRARY_PATH=objs/lib` on the goryu command only; exporting it for the
   shell breaks `curl` and others (they load the bundled libcrypto).
-- The smoke test uses the repo's `goryu.json` (ports 10081/10080/8081). Stop any
-  real Goryu on those ports first, or it checks the wrong process and fails.
 
 ## Isolated instance (plain SRT, end to end)
 
@@ -66,6 +64,9 @@ shell's command line.
 What to look for by hand; expected behaviour is in
 [Reliability](../../docs/3-operations/1-reliability.md).
 
+- **Downstream killed and restarted**: `bash scripts/try-failure.sh plain`, then `bonded`. It prints
+  the status before, during and after, then the relay's log, and fails if the relay did not recover
+  or stop cleanly. Start from a copy of it for another failure.
 - **Downstream down** (skip step 1): the encoder stays connected, `outputConnected`
   is false, `retryFailures` climbs and the stream's `lastError` reads
   `Failed to publish to downstream output: srt_connect ... connection timed out;

@@ -37,6 +37,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/test-docker.sh
+      # Only the build: it broke unnoticed for four releases when bonded_caller.c got a header.
+      - run: docker build -f docker/demo-sender/Dockerfile .
 
   links:
     name: Bad links
@@ -60,6 +62,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/smoke-test.sh
+      - run: bash scripts/lint.sh # in the image the smoke test built
       # apt-get update exits 0 when a mirror cannot be resolved, so update and install retry together.
       - run: |
           for i in 1 2 3 4 5; do

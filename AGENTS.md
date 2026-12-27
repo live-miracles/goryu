@@ -68,8 +68,9 @@ A change to how packets reach readers also needs `bash scripts/test-load.sh`, wh
 
 - Reproduce a bug on plain and on bonded input, with a failing test first: a bonded takeover bug once
   hid behind a passing plain test.
-- For a change to session, retry or shutdown code, also try the failure by hand (`run-goryu` skill)
-  and say what you saw.
+- For a change to session, retry or shutdown code, also try the failure by hand and say what you
+  saw: `bash scripts/try-failure.sh plain` and `bonded` for a lost downstream, the `run-goryu` skill for
+  the others.
 - The simulated links have no loss bursts, bandwidth limit or real interfaces. A change to loss,
   retransmission or latency handling still needs a run on real links; say so if you could not do one.
 - Account for every failed check in a red CI run by name, on `master` too, and tell the user. A later
@@ -77,9 +78,10 @@ A change to how packets reach readers also needs `bash scripts/test-load.sh`, wh
 
 ## Before committing
 
-Review the whole diff. Run `bash scripts/check-secrets.sh` always, `bash scripts/format.sh` for `src/` or
-`tests/`, and `bash scripts/check-calls.sh` for `src/`. A documentation-only change needs no build, but
-check its links and anchors.
+Review the whole diff: the hook cannot recognise a stream key or a hostname. The pre-commit hook
+runs the secrets check, and for C files the banned calls, format and lint checks; turn it on once
+per clone with `git config core.hooksPath .githooks`. `bash scripts/format.sh` formats. A
+documentation-only change needs no build, but check its links and anchors.
 
 Committing, pushing a branch and opening a PR are fine as part of the task. **Changing `VERSION`,
 tagging and releasing need the user's approval first** (`release-goryu` skill). A published release

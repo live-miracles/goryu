@@ -14,7 +14,7 @@ BUILD_TAG="goryu-dev:build-$$"
 CONTAINER_NAME="goryu-dev-$$"
 OUT_BIN="${GORYU_PATH:-$REPO_DIR/objs/goryu}"
 OUT_LIB_DIR="${GORYU_LIB_DIR:-$REPO_DIR/objs/lib}"
-SOURCE_SHA="$(bash "$REPO_DIR/scripts/source-sha.sh" src)"
+SOURCE_SHA="$(bash "$REPO_DIR/scripts/source-sha.sh" src scripts/goryu.Dockerfile)"
 VERSION_FILE="$REPO_DIR/VERSION"
 
 if [[ ! -f "$VERSION_FILE" ]]; then
@@ -54,6 +54,7 @@ docker build \
     "${srt_commit_args[@]}" \
     --build-arg "RELAY_VERSION=$RELAY_VERSION" \
     --build-arg "RELAY_SOURCE_SHA=$SOURCE_SHA" \
+    --label "goryu.dockerfile=$(bash "$REPO_DIR/scripts/source-sha.sh" scripts/goryu.Dockerfile)" \
     -t "$IMAGE_TAG" \
     -t "$BUILD_TAG" \
     -f "$REPO_DIR/scripts/goryu.Dockerfile" \
@@ -69,6 +70,6 @@ if [[ -d "$STAGE/lib" ]]; then
     install -m 755 "$STAGE"/lib/* "$OUT_LIB_DIR"/
 fi
 
-echo "$SOURCE_SHA" >"$OUT_BIN.sha" # scripts/test-e2e.sh warns when src/ has changed since
+echo "$SOURCE_SHA" >"$OUT_BIN.sha" # scripts/test-e2e.sh warns when it is out of date
 
 echo "Built relay: $OUT_BIN"

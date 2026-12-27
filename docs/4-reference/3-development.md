@@ -18,20 +18,27 @@ bash scripts/format.sh       # format src/ and tests/ (clang-format 21)
 bash scripts/format.sh check # check only, as CI does
 bash scripts/check-secrets.sh # no passphrase in goryu.json, only placeholder addresses
 bash scripts/check-calls.sh  # no atoi, perror or direct stderr in src/
+bash scripts/lint.sh         # stricter warnings and gcc's analyzer on src/ (in the build image)
 bash scripts/test-unit.sh    # unit tests (gcc with sanitizers; no Docker)
-bash scripts/smoke-test.sh   # build, start with goryu.json, check /status
+bash scripts/smoke-test.sh   # build, start on spare ports, check /status
 bash scripts/test-e2e.sh     # end-to-end scenarios against ./objs/goryu
+bash scripts/try-failure.sh bonded # kill and restart the downstream, print what the relay reports
 bash scripts/test-links.sh   # bonded input over links with loss, jitter and an outage
 bash scripts/test-load.sh    # 100 readers in serve mode; long, not in CI
 bash scripts/benchmark.sh quick # Goryu, SRS and MediaMTX as SRT servers; see Benchmarks
 bash scripts/test-docker.sh  # the image and compose file in docker/ (DEMO=1 adds a bonded stream)
 ```
 
+Turn on the pre-commit hook once per clone with `git config core.hooksPath .githooks`. It runs the
+secrets check on every commit and, when C files are committed, the banned calls, format and lint
+checks (the lint only once `build-local.sh` has made its image). It checks the working tree, not what
+is staged.
+
 [Benchmarks](4-benchmarks.md) describes `benchmark.sh`; it is run by hand, not in CI.
 
 `run.sh` honours `GORYU_PATH`, `GORYU_LIB_DIR` and `GORYU_CONFIG_PATH`. The smoke
 test checks that a call with no arguments prints the usage text and fails, that
-the process starts from `goryu.json`, and that the status endpoint answers with
+the process starts from `goryu.json` (on spare ports, `SMOKE_PORT`), and that the status endpoint answers with
 a `streamStates` field and the pid of the process it started.
 
 ### Tests
@@ -77,7 +84,7 @@ a `streamStates` field and the pid of the process it started.
   is idle and takes over when the main leg is closed) and a flapping leg (`bonded_flap`:
   its join and leave log lines are limited, then summarised); `churn` repeats connect/disconnect
   and checks that file descriptors and threads do not grow. The caller is built
-  into `objs/bonded-caller`, and again when its source changes, with the Docker image `scripts/build-local.sh` makes;
+  into `objs/bonded-caller`, and again when its source or `scripts/goryu.Dockerfile` changes, with the Docker image `scripts/build-local.sh` makes;
   `E2E_SKIP_BONDED=1` skips these scenarios. Loopback loses and delays nothing; the bad-link
   tests below are for that.
 - **Bad links** (`scripts/test-links.sh`) are the `bonded_link_*` scenarios of `test-e2e.sh`. Each
@@ -149,8 +156,7 @@ a `streamStates` field and the pid of the process it started.
   ends it with exit 0 in under 5 s (it is PID 1, so this proves SIGTERM is handled), and
   that `compose.yaml` is valid. It tests the packaging of a release, not the commit's
   source. `DEMO=1` also runs the compose stack (which pulls the published `latest` image) with the
-  bonded test sender and reads the stream back from MediaMTX; the sender build compiles
-  libsrt once, so it is not in CI.
+  bonded test sender and reads the stream back from MediaMTX; CI only builds the sender.
 - The takeover scenario holds a publisher's SRT connection open without sending
   media (ffmpeg remuxing a FIFO). A `SIGSTOP`ped ffmpeg does not work: libsrt's own
   5 s idle timeout drops its connection before the relay's staleness check can run.
@@ -168,10 +174,12 @@ It runs:
 - **Secrets check:** `scripts/check-secrets.sh`, in the same job: `goryu.json` has no passphrase and every IPv4 address is a placeholder.
 - **Banned calls:** `scripts/check-calls.sh`, in the same job: `src/` has no `atoi` family call, no `perror` and nothing written to stderr outside `log.c` and the usage text.
 - **Unit tests:** `scripts/test-unit.sh`.
+- **Lint:** `scripts/lint.sh`, after the smoke test, which builds its image. clang-tidy and cppcheck
+  were tried and left out: on this code they reported only noise.
 - **Build, smoke and end-to-end tests:** the Docker build, `scripts/smoke-test.sh`,
   then `scripts/test-e2e.sh` with three scenarios at a time.
 - **Bad links:** the Docker build, then `scripts/test-links.sh`; a failed run uploads the `links-logs` artifact.
-- **Docker image:** `scripts/test-docker.sh`.
+- **Docker image:** `scripts/test-docker.sh`, then a build of the demo sender.
 
 The release workflow (`release.yml`) runs that CI, builds and attests the archive,
 publishes the GitHub Release, and then builds `docker/Dockerfile` for that tag and
@@ -231,8 +239,8 @@ changing what ships. To update either one:
   locally without editing files, set both `SRT_TAG` and `SRT_COMMIT` in the
   environment.
 
-The libsrt pin is written once: `scripts/build-local.sh`, `scripts/test-e2e.sh` and
-`docker/demo-sender/Dockerfile` read the tag (and the demo sender the commit) out of
+The libsrt pin is written once: `scripts/build-local.sh`, `scripts/test-e2e.sh`, `scripts/lint.sh`,
+`scripts/benchmark.sh` and `docker/demo-sender/Dockerfile` read the tag (and the demo sender the commit) out of
 `scripts/goryu.Dockerfile`, so they follow without an edit.
 
 `docker/Dockerfile` repeats the base image digest (it must match the one the release

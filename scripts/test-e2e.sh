@@ -5,8 +5,8 @@
 # Plain SRT callers are ffmpeg. Bonded input is simulated with
 # tests/e2e/bonded_caller.c: a libsrt socket-group caller whose legs use different
 # loopback source addresses (127.0.0.1 and 127.0.0.2), which gives the relay two
-# distinct peers on one machine. It is built into objs/ (again when its source changes) with the image that
-# scripts/build-local.sh makes; E2E_SKIP_BONDED=1 skips the bonded scenarios.
+# distinct peers on one machine. It is built into objs/ (again when its source or
+# scripts/goryu.Dockerfile changes) with the image that scripts/build-local.sh makes; E2E_SKIP_BONDED=1 skips the bonded scenarios.
 # tests/e2e/closing_sink.c, a downstream that accepts the handshake and then drops
 # the connection, and tests/e2e/hook_server.c, a publish hook whose answer a scenario can
 # change, are built the same way, and so is tests/e2e/reader_client.c, which opens many
@@ -254,14 +254,18 @@ exited_within() { # exited_within <pid> <seconds>
 # --- bonded input -----------------------------------------------------------
 
 # build_test_tool <name> [gcc options]: builds tests/e2e/<name with - as _>.c into objs/<name>
-# with the image that scripts/build-local.sh makes.
+# with the image that scripts/build-local.sh makes, and again when that image's Dockerfile changes.
 build_test_tool() {
     local name="$1" sha
-    sha="$(bash "$REPO_DIR/scripts/source-sha.sh" "tests/e2e/${1//-/_}.c" tests/e2e/numbered_ts.h)" || return 1
+    sha="$(bash "$REPO_DIR/scripts/source-sha.sh" "tests/e2e/${1//-/_}.c" tests/e2e/numbered_ts.h scripts/goryu.Dockerfile)" || return 1
     [[ -x "$REPO_DIR/objs/$name" && "$(cat "$REPO_DIR/objs/$name.sha" 2>/dev/null)" == "$sha" ]] && return 0
     command -v docker >/dev/null 2>&1 || { echo "  (docker is needed to build $name)"; return 1; }
     local image="goryu-dev:${SRT_TAG:-$(sed -n 's/^ARG SRT_TAG=//p' "$REPO_DIR/scripts/goryu.Dockerfile")}"
     docker image inspect "$image" >/dev/null 2>&1 || { echo "  (image $image is missing: run scripts/build-local.sh)"; return 1; }
+    # Built in an older image it would be noted down as current, and stay.
+    [[ "$(docker image inspect -f '{{index .Config.Labels "goryu.dockerfile"}}' "$image")" == \
+        "$(bash "$REPO_DIR/scripts/source-sha.sh" scripts/goryu.Dockerfile)" ]] ||
+        { echo "  (image $image is not from the current scripts/goryu.Dockerfile: run scripts/build-local.sh)"; return 1; }
     mkdir -p "$REPO_DIR/objs"
     docker run --rm --user "$(id -u):$(id -g)" -v "$REPO_DIR":/w -w /w "$image" \
         sh -c "gcc -O2 -Wall -Wextra ${*:2} -o objs/$name tests/e2e/${name//-/_}.c \$(pkg-config --cflags --libs srt) -lpthread" \
@@ -2279,8 +2283,8 @@ done
 # somebody else's build on purpose. Asked once: a scenario running in parallel is this script again.
 STALE=""
 if [[ -z "${GORYU_PATH:-}" && -z "${E2E_CHILD:-}" &&
-    "$(cat "$BIN.sha" 2>/dev/null)" != "$(bash "$REPO_DIR/scripts/source-sha.sh" src)" ]]; then
-    STALE="WARNING: objs/goryu was not built from the current src/; run scripts/build-local.sh"
+    "$(cat "$BIN.sha" 2>/dev/null)" != "$(bash "$REPO_DIR/scripts/source-sha.sh" src scripts/goryu.Dockerfile)" ]]; then
+    STALE="WARNING: objs/goryu was not built from the current src/ and scripts/goryu.Dockerfile; run scripts/build-local.sh"
     echo "$STALE" >&2
 fi
 
