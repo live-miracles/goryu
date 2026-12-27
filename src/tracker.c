@@ -274,23 +274,17 @@ void tracker_wait_all(void) {
     pthread_mutex_unlock(&g_tracker_mu);
 }
 
-static int socket_is_tracked(int slot, SRTSOCKET sock, int output) {
-    return slot >= 0 && slot < MAX_ACTIVE_SESSIONS && sock != SRT_INVALID_SOCK &&
-           g_active[slot].in_use &&
-           (output ? g_active[slot].output_sock : g_active[slot].input_sock) == sock;
-}
-
-void tracker_read_sockets(int slot, SRTSOCKET input, SRTSOCKET output, tracker_read_fn read_fn,
-                          void *ctx) {
+void tracker_read_sockets(int slot, tracker_read_fn read_fn, void *ctx) {
     if (slot < 0 || slot >= MAX_ACTIVE_SESSIONS) {
-        read_fn(0, 0, ctx);
+        read_fn(SRT_INVALID_SOCK, SRT_INVALID_SOCK, ctx);
         return;
     }
     pthread_mutex_lock(&g_sample_mu[slot]);
     pthread_mutex_lock(&g_tracker_mu);
-    int input_tracked = socket_is_tracked(slot, input, 0);
-    int output_tracked = socket_is_tracked(slot, output, 1);
+    /* A free slot holds SRT_INVALID_SOCK for both. */
+    SRTSOCKET input = g_active[slot].input_sock;
+    SRTSOCKET output = g_active[slot].output_sock;
     pthread_mutex_unlock(&g_tracker_mu);
-    read_fn(input_tracked, output_tracked, ctx);
+    read_fn(input, output, ctx);
     pthread_mutex_unlock(&g_sample_mu[slot]);
 }

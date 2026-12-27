@@ -84,9 +84,6 @@ output_service_result_t output_service(output_t *o);
 
 output_send_result_t output_send(output_t *o, const char *buf, int len);
 
-/* The downstream socket, or SRT_INVALID_SOCK while it is down, for the stats sampler. */
-SRTSOCKET output_socket(const output_t *o);
-
 /* Ends the connection if there is one, for good: output_service() will not connect
  * again. The session's last act on its output. */
 void output_close(output_t *o);

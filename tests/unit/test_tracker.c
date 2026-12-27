@@ -300,49 +300,46 @@ static void test_a_session_that_never_claimed_releases_cleanly(void) {
 
 typedef struct read_result {
     int calls;
-    int input_tracked;
-    int output_tracked;
+    SRTSOCKET input;
+    SRTSOCKET output;
 } read_result_t;
 
-static void record_read(int input_tracked, int output_tracked, void *ctx) {
+static void record_read(SRTSOCKET input, SRTSOCKET output, void *ctx) {
     read_result_t *r = ctx;
     ++r->calls;
-    r->input_tracked = input_tracked;
-    r->output_tracked = output_tracked;
+    r->input = input;
+    r->output = output;
 }
 
-static read_result_t read_sockets(int slot, SRTSOCKET in, SRTSOCKET out) {
-    read_result_t r = {0, -1, -1};
-    tracker_read_sockets(slot, in, out, record_read, &r);
-    return r;
+/* Whether a read of the slot is told of exactly these sockets, once. */
+static int read_gives(int slot, SRTSOCKET input, SRTSOCKET output) {
+    read_result_t r = {0, 0, 0};
+    tracker_read_sockets(slot, record_read, &r);
+    return r.calls == 1 && r.input == input && r.output == output;
 }
 
-static void test_a_read_says_which_sockets_are_still_tracked(void) {
+static void test_a_read_gets_the_sockets_still_tracked(void) {
     reset();
     int a = start_session(10);
+    CHECK(read_gives(a, 10, SRT_INVALID_SOCK)); /* no output yet */
     tracker_set_output_socket(a, 20);
-
-    read_result_t r = read_sockets(a, 10, 20);
-    CHECK(r.calls == 1 && r.input_tracked == 1 && r.output_tracked == 1);
-    r = read_sockets(a, 10, SRT_INVALID_SOCK); /* "no output socket" is never tracked */
-    CHECK(r.input_tracked == 1 && r.output_tracked == 0);
-    r = read_sockets(a, 11, 21); /* sockets that are not the slot's */
-    CHECK(r.input_tracked == 0 && r.output_tracked == 0);
-    r = read_sockets(a + 1, 10, 20); /* another slot's */
-    CHECK(r.input_tracked == 0 && r.output_tracked == 0);
-    r = read_sockets(-1, 10, 20);
-    CHECK(r.calls == 1 && r.input_tracked == 0 && r.output_tracked == 0);
+    CHECK(read_gives(a, 10, 20));
+    int b = start_session(11); /* each slot has its own */
+    CHECK(read_gives(b, 11, SRT_INVALID_SOCK));
+    CHECK(read_gives(a, 10, 20));
+    CHECK(read_gives(-1, SRT_INVALID_SOCK, SRT_INVALID_SOCK));
+    CHECK(read_gives(MAX_ACTIVE_SESSIONS, SRT_INVALID_SOCK, SRT_INVALID_SOCK));
 
     /* a closed socket is no longer reported, so it is never read */
     tracker_close_output(a, 20);
-    r = read_sockets(a, 10, 20);
-    CHECK(r.input_tracked == 1 && r.output_tracked == 0);
+    CHECK(read_gives(a, 10, SRT_INVALID_SOCK));
+    tracker_set_output_socket(a, 21); /* a reconnect: only the new connection is read */
+    CHECK(read_gives(a, 10, 21));
     tracker_close_all();
-    r = read_sockets(a, 10, 20);
-    CHECK(r.input_tracked == 0 && r.output_tracked == 0);
+    CHECK(read_gives(a, SRT_INVALID_SOCK, SRT_INVALID_SOCK));
     tracker_release(a, 10);
-    r = read_sockets(a, 10, 20); /* a released slot tracks nothing */
-    CHECK(r.input_tracked == 0 && r.output_tracked == 0);
+    CHECK(read_gives(a, SRT_INVALID_SOCK, SRT_INVALID_SOCK)); /* a released slot has none */
+    tracker_release(b, 11);
 }
 
 typedef struct closer {
@@ -363,9 +360,9 @@ typedef struct hold {
     int done_while_held;
 } hold_t;
 
-static void hold_while_a_closer_waits(int input_tracked, int output_tracked, void *ctx) {
-    (void)input_tracked;
-    (void)output_tracked;
+static void hold_while_a_closer_waits(SRTSOCKET input, SRTSOCKET output, void *ctx) {
+    (void)input;
+    (void)output;
     hold_t *h = ctx;
     pthread_create(&h->tid, NULL, close_output_thread, &h->closer);
     usleep(100 * 1000); /* ample time for the closer to run, if it could */
@@ -382,7 +379,7 @@ static void test_no_socket_can_be_closed_during_a_read(void) {
     memset(&h, 0, sizeof h);
     atomic_init(&h.closer.done, 0);
     h.closer.slot = a;
-    tracker_read_sockets(a, 10, 20, hold_while_a_closer_waits, &h);
+    tracker_read_sockets(a, hold_while_a_closer_waits, &h);
     CHECK(h.done_while_held == 0);
     pthread_join(h.tid, NULL);
     CHECK(closed_times(20) == 1);
@@ -401,7 +398,7 @@ typedef struct blocked_sample {
     int new_slot;
 } blocked_sample_t;
 
-static void block_sample(int in, int out, void *arg) {
+static void block_sample(SRTSOCKET in, SRTSOCKET out, void *arg) {
     (void)in;
     (void)out;
     blocked_sample_t *s = arg;
@@ -415,17 +412,17 @@ static void block_sample(int in, int out, void *arg) {
 
 static void *sampling_thread(void *arg) {
     blocked_sample_t *s = arg;
-    tracker_read_sockets(s->slot, 10, SRT_INVALID_SOCK, block_sample, s);
+    tracker_read_sockets(s->slot, block_sample, s);
     return NULL;
 }
 
 static void *register_thread(void *arg) {
     blocked_sample_t *s = arg;
     int slot = tracker_register(11);
-    read_result_t read = read_sockets(slot, 11, SRT_INVALID_SOCK);
+    int read_ok = read_gives(slot, 11, SRT_INVALID_SOCK);
     pthread_mutex_lock(&s->mu);
     s->new_slot = slot;
-    s->registered = read.calls == 1 && read.input_tracked && !read.output_tracked;
+    s->registered = read_ok;
     pthread_cond_broadcast(&s->cond);
     pthread_mutex_unlock(&s->mu);
     return NULL;
@@ -670,7 +667,7 @@ int main(void) {
     test_release_frees_the_stream_and_the_slot_together();
     test_the_streamid_is_free_before_the_close();
     test_a_session_that_never_claimed_releases_cleanly();
-    test_a_read_says_which_sockets_are_still_tracked();
+    test_a_read_gets_the_sockets_still_tracked();
     test_no_socket_can_be_closed_during_a_read();
     test_a_blocked_sample_does_not_block_registration();
     test_shutdown_waits_for_a_sample_before_closing();

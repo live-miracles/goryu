@@ -50,12 +50,12 @@ int tracker_is_current(int slot, SRTSOCKET input_sock, SRTSOCKET output_sock);
 void tracker_close_all(void);
 void tracker_wait_all(void);
 
-/* For the stats sampler: calls `read_fn(input_tracked, output_tracked, ctx)` with the
- * slot's sampling gate held, after checking the sockets under the table lock. While
- * `read_fn` runs no thread can take or close those sockets; other slots and registration
- * can proceed. SRT_INVALID_SOCK is never tracked. `read_fn` must not call the tracker. */
-typedef void (*tracker_read_fn)(int input_tracked, int output_tracked, void *ctx);
-void tracker_read_sockets(int slot, SRTSOCKET input, SRTSOCKET output, tracker_read_fn read_fn,
-                          void *ctx);
+/* For the stats sampler, on the thread of the session that owns the slot: calls
+ * `read_fn(input, output, ctx)` with the sockets tracked for the slot, each SRT_INVALID_SOCK
+ * when there is none (never set, or already taken to be closed). The slot's sampling gate is
+ * held, so while `read_fn` runs no thread can take or close those sockets; other slots and
+ * registration can proceed. `read_fn` must not call the tracker. */
+typedef void (*tracker_read_fn)(SRTSOCKET input, SRTSOCKET output, void *ctx);
+void tracker_read_sockets(int slot, tracker_read_fn read_fn, void *ctx);
 
 #endif

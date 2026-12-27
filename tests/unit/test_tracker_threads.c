@@ -24,7 +24,7 @@
 static atomic_int g_running = 1;
 static atomic_int g_next_socket = 1;
 static atomic_int g_closed[MAX_SOCKETS];
-static atomic_int g_closed_twice, g_read_after_close, g_reads, g_takeovers;
+static atomic_int g_closed_twice, g_read_after_close, g_foreign_reads, g_reads, g_takeovers;
 
 /* ---- stubs for what tracker.c takes from libsrt, log.c and runtime.c ---- */
 
@@ -56,13 +56,17 @@ typedef struct {
     SRTSOCKET input, output;
 } sockets_t;
 
-/* Stands in for reading libsrt's counters: a socket it was told is tracked must stay open
- * for as long as it runs. */
-static void read_counters(int input_tracked, int output_tracked, void *ctx) {
+/* Stands in for reading libsrt's counters: a socket it is given must be the session's own
+ * and stay open for as long as it runs. */
+static void read_counters(SRTSOCKET input, SRTSOCKET output, void *ctx) {
     const sockets_t *s = ctx;
+    if ((input != SRT_INVALID_SOCK && input != s->input) ||
+        (output != SRT_INVALID_SOCK && output != s->output))
+        ++g_foreign_reads;
     ++g_reads;
     for (int i = 0; i < 3; ++i) {
-        if ((input_tracked && g_closed[s->input]) || (output_tracked && g_closed[s->output]))
+        if ((input != SRT_INVALID_SOCK && g_closed[input]) ||
+            (output != SRT_INVALID_SOCK && g_closed[output]))
             ++g_read_after_close;
         usleep(50);
     }
@@ -76,7 +80,7 @@ static void run_stream(int slot, SRTSOCKET input, unsigned *seed) {
     int rounds = silent ? 200 : rand_r(seed) % 40;
     for (int i = 0; i < rounds && g_running && !g_closed[input]; ++i) {
         if (!silent) record_stream_input_progress(slot);
-        tracker_read_sockets(slot, s.input, s.output, read_counters, &s);
+        tracker_read_sockets(slot, read_counters, &s);
         usleep(200);
     }
     tracker_close_output(slot, s.output);
@@ -116,6 +120,7 @@ int main(void) {
     for (int i = 1; i < g_next_socket; ++i)
         if (!g_closed[i]) ++never_closed;
     CHECK(g_read_after_close == 0);
+    CHECK(g_foreign_reads == 0);
     CHECK(g_closed_twice == 0);
     CHECK(never_closed == 0);
     /* The run proves nothing unless these happened. */

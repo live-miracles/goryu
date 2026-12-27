@@ -171,11 +171,14 @@ int publish_hook_allows_reconnect(const publish_hook_t *hook, const char *stream
 
 static int g_samples, g_final_samples;
 static SRTSOCKET g_sampled_out;
-void update_stream_srt_counters(int slot, SRTSOCKET in_sock, SRTSOCKET out_sock, int force) {
-    (void)slot;
-    CHECK(in_sock == CONN);
-    CHECK(out_sock == SRT_INVALID_SOCK || !g_closed[out_sock]);
-    g_sampled_out = out_sock;
+static void record_sampled(SRTSOCKET input, SRTSOCKET output, void *ctx) {
+    (void)ctx;
+    CHECK(input == CONN || (input == SRT_INVALID_SOCK && g_closed[CONN]));
+    CHECK(output == SRT_INVALID_SOCK || !g_closed[output]);
+    g_sampled_out = output;
+}
+void update_stream_srt_counters(int slot, int force) {
+    tracker_read_sockets(slot, record_sampled, NULL);
     ++g_samples;
     if (force) ++g_final_samples;
 }
