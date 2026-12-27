@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 214" width="900" height="214" role="img" aria-labelledby="t d" font-family="-apple-system, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <title id="t">Memory and CPU with 100 readers</title>
+  <desc id="d">Serving one 10 Mbit/s stream to 100 SRT readers, Goryu used 34 MB of memory and 0.78 CPU cores, SRS 107 MB and 0.84 cores, and MediaMTX 96 MB and 1.64 cores.</desc>
+  <style>
+    :root { --fg: #1f2328; --muted: #59636e; --line: #d0d7de; --goryu: #0969da; --other: #9ba3ad; }
+    @media (prefers-color-scheme: dark) {
+      :root { --fg: #e6edf3; --muted: #9198a1; --line: #3d444d; --goryu: #58a6ff; --other: #656c76; }
+    }
+    text { fill: var(--fg); font-size: 14px; }
+    .title { font-size: 16px; font-weight: 600; }
+    .head { font-weight: 600; }
+    .note { fill: var(--muted); font-size: 12px; }
+    .name, .value { fill: var(--muted); }
+    .us { fill: var(--fg); font-weight: 600; }
+    .goryu { fill: var(--goryu); }
+    .other { fill: var(--other); }
+    .base { stroke: var(--line); stroke-width: 1; }
+  </style>
+  <text class="title" x="20" y="28">One 10 Mbit/s stream, 100 SRT readers: lower is better</text>
+  <text class="head" x="20" y="62">Memory</text>
+  <text class="name us" x="20" y="93">Goryu</text>
+  <path class="goryu" d="M100 78 h79 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-79 z"/>
+  <text class="value us" x="191" y="93">34 MB</text>
+  <text class="name" x="20" y="125">SRS</text>
+  <path class="other" d="M100 110 h256 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-256 z"/>
+  <text class="value" x="368" y="125">107 MB</text>
+  <text class="name" x="20" y="157">MediaMTX</text>
+  <path class="other" d="M100 142 h229 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-229 z"/>
+  <text class="value" x="341" y="157">96 MB</text>
+  <path class="base" d="M99.5 72 V172"/>
+  <text class="head" x="470" y="62">CPU</text>
+  <text class="name us" x="470" y="93">Goryu</text>
+  <path class="goryu" d="M550 78 h120 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-120 z"/>
+  <text class="value us" x="682" y="93">0.78 cores</text>
+  <text class="name" x="470" y="125">SRS</text>
+  <path class="other" d="M550 110 h129 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-129 z"/>
+  <text class="value" x="691" y="125">0.84 cores</text>
+  <text class="name" x="470" y="157">MediaMTX</text>
+  <path class="other" d="M550 142 h256 a4 4 0 0 1 4 4 v12 a4 4 0 0 1 -4 4 h-256 z"/>
+  <text class="value" x="818" y="157">1.64 cores</text>
+  <path class="base" d="M549.5 72 V172"/>
+  <text class="note" x="20" y="200">Goryu 4.1.0 in serve mode, SRS 7.0-r0, MediaMTX 1.23.0 (which also remuxes for each reader). Plain, unencrypted publisher.</text>
+</svg>

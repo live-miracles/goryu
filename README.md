@@ -15,9 +15,15 @@ _Goryu (合流, "confluence"): many network paths, one stream._
 - **Serve it:** programs on the same host [read the streams from Goryu](docs/2-usage/1-configuration.md#serving-readers) over SRT ([benchmarks](docs/4-reference/4-benchmarks.md) next to SRS and MediaMTX).
 - **Relay it:** Goryu forwards ordinary SRT to your server under the same `streamid`. This adds bonding in front of SRS, MediaMTX and Restreamer's engine (datarhei Core), which reject a bonded group on their own.
 
-<p align="center"><img src=".github/assets/how-it-works.svg" alt="Without Goryu a bonded SRT group over two links is rejected by SRS, MediaMTX and Restreamer. With Goryu in between, the legs are merged and one plain SRT stream is accepted." width="900" /></p>
+<p align="center"><img src=".github/assets/how-it-works.svg" alt="Without Goryu a bonded SRT group over two links is rejected by SRS, MediaMTX and Restreamer. With Goryu, the legs are merged and the stream is either served to SRT readers on the same host or relayed to your server, which accepts it." width="900" /></p>
 
 One C binary on [libsrt](https://github.com/Haivision/srt) 1.5.6, a short JSON config, and a loopback JSON status API with per-leg telemetry. It is also the bonded-SRT ingress of [Bunryu](https://github.com/live-miracles/bunryu). Walkthrough: [SRS, MediaMTX and Restreamer reject bonded SRT. Here is a relay that fixes it](https://live-miracles.github.io/blog/srs-mediamtx-restreamer-reject-bonded-srt/).
+
+## Small footprint
+
+<p align="center"><img src=".github/assets/footprint.svg" alt="Serving one 10 Mbit/s stream to 100 SRT readers, Goryu used 34 MB of memory and 0.78 CPU cores, SRS 107 MB and 0.84 cores, and MediaMTX 96 MB and 1.64 cores." width="900" /></p>
+
+One narrow case on one machine, measured by us: see the [method, limits and all the results](docs/4-reference/4-benchmarks.md).
 
 ## Relay: works in front of
 
