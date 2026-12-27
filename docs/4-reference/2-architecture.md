@@ -60,7 +60,7 @@ stream in the stream state ([ADR 0015](../adr/0015-the-tracker-decides-who-holds
 `tracker_release` ends the stream before it frees the slot, so a session cannot end
 without doing both. The two tables are guarded by their own mutex. The tracker takes the
 stream state's while holding its own and never the other way round. The stats sampler
-holds a per-slot sampling gate while it calls libsrt, after checking the sockets under
+holds a per-slot sampling gate while it calls libsrt, after reading the slot's sockets under
 the tracker lock; socket takers acquire the gate before the tracker lock.
 
 The reader table (512 slots) is separate from both. A session feeds readers only while it holds

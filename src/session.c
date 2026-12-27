@@ -74,11 +74,6 @@ static const char *input_end_reason(input_result_t got) {
                                  : "input_disconnected";
 }
 
-static void sample_counters(const session_t *s, int force) {
-    SRTSOCKET out = s->target ? output_socket(&s->output) : SRT_INVALID_SOCK;
-    update_stream_srt_counters(s->slot, s->input.conn, out, force);
-}
-
 /* Passes one packet on to whoever this session sends to. Returns whether it was taken: a
  * downstream that is down or failing loses it. */
 static int pass_on(session_t *s, reader_feed_t *feed, const char *buf, int len) {
@@ -119,14 +114,14 @@ static const char *run_stream(session_t *s, const publish_hook_t *hook) {
             break;
         }
         if (got == INPUT_DATA) record_stream_input_progress(s->slot);
-        sample_counters(s, 0);
+        update_stream_srt_counters(s->slot, 0);
         if (got == INPUT_DATA && pass_on(s, &feed, buf, len)) {
             s->bytes += len;
             s->packets++;
         }
     }
 
-    sample_counters(s, 1); /* logs the legs that left since the last sample */
+    update_stream_srt_counters(s->slot, 1); /* logs the legs that left since the last sample */
     if (s->target) {
         output_close(&s->output);
     } else {

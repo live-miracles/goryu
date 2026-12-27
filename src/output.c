@@ -30,10 +30,6 @@ void output_init(output_t *o, const output_transport_t *transport, const output_
     retry_init(&o->retry);
 }
 
-SRTSOCKET output_socket(const output_t *o) {
-    return o->sock;
-}
-
 /* Drops the connection but leaves the output free to reconnect. */
 static void drop_connection(output_t *o) {
     tracker_close_output(o->slot, o->sock);

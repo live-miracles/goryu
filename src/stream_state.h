@@ -133,8 +133,8 @@ typedef struct reader_status {
  * state in one step by telemetry_apply(). */
 typedef struct stats_sample {
     long long taken_at_ms;
-    int can_read_in; /* the input socket was still the tracked one */
-    int is_group;    /* the input is a bonded group */
+    int can_read_in; /* the input socket was still tracked */
+    int is_group;    /* the input is a bonded group; 0 when it was not read */
     int have_in;
     srt_counters_t in;
     int have_out;

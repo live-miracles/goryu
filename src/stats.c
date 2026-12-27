@@ -84,34 +84,25 @@ static void read_input(stats_sample_t *sample, SRTSOCKET in_sock) {
     }
 }
 
-typedef struct sampling {
-    stats_sample_t sample;
-    SRTSOCKET in_sock;
-    SRTSOCKET out_sock;
-} sampling_t;
-
-/* Runs under the slot's sampling gate (tracker_read_sockets), so the sockets it was told are
- * tracked cannot be closed meanwhile. */
-static void read_tracked(int input_tracked, int output_tracked, void *ctx) {
-    sampling_t *sampling = ctx;
-    sampling->sample.can_read_in = input_tracked;
-    if (input_tracked) read_input(&sampling->sample, sampling->in_sock);
-    if (output_tracked) {
-        sampling->sample.have_out = read_counters(&sampling->sample.out, sampling->out_sock);
+/* Runs under the slot's sampling gate (tracker_read_sockets), so neither socket can be
+ * closed meanwhile. */
+static void read_tracked(SRTSOCKET input, SRTSOCKET output, void *ctx) {
+    stats_sample_t *sample = ctx;
+    if (input != SRT_INVALID_SOCK) {
+        sample->can_read_in = 1;
+        sample->is_group = (input & SRTGROUP_MASK) != 0;
+        read_input(sample, input);
     }
+    if (output != SRT_INVALID_SOCK) sample->have_out = read_counters(&sample->out, output);
 }
 
-void update_stream_srt_counters(int slot, SRTSOCKET in_sock, SRTSOCKET out_sock, int force) {
+void update_stream_srt_counters(int slot, int force) {
     long long now = now_ms();
     if (!stream_state_sample_due(slot, now, force)) return;
 
-    sampling_t sampling;
-    memset(&sampling, 0, sizeof sampling);
-    sampling.in_sock = in_sock;
-    sampling.out_sock = out_sock;
-    sampling.sample.taken_at_ms = now;
-    sampling.sample.is_group = in_sock != SRT_INVALID_SOCK && (in_sock & SRTGROUP_MASK);
-
-    tracker_read_sockets(slot, in_sock, out_sock, read_tracked, &sampling);
-    stream_state_apply_stats(slot, &sampling.sample);
+    stats_sample_t sample;
+    memset(&sample, 0, sizeof sample);
+    sample.taken_at_ms = now;
+    tracker_read_sockets(slot, read_tracked, &sample);
+    stream_state_apply_stats(slot, &sample);
 }

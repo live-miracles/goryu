@@ -1,6 +1,6 @@
 # A socket is untracked before it is closed, and only the thread that untracked it closes it
 
-Duplicate takeover (which closes only the stale holder's sockets) and shutdown close sockets that belong to another session's thread, and the stats sampler asks libsrt about those same sockets. Every close goes through the tracker: the closer holds the slot's sampling gate, removes the socket under the table lock if it is still the tracked one, releases the locks, and only then calls `srt_close`. Exactly one thread therefore closes each socket. The sampler holds the same gate from its check under the table lock until the libsrt read finishes, so it never reads a socket that has been closed or is being closed.
+Duplicate takeover (which closes only the stale holder's sockets) and shutdown close sockets that belong to another session's thread, and the stats sampler asks libsrt about those same sockets. Every close goes through the tracker: the closer holds the slot's sampling gate, removes the socket under the table lock if it is still the tracked one, releases the locks, and only then calls `srt_close`. Exactly one thread therefore closes each socket. The sampler holds the same gate from its look-up under the table lock until the libsrt read finishes, so it never reads a socket that has been closed or is being closed.
 
 ## Consequences
 

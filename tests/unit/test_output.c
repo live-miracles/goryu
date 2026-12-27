@@ -150,7 +150,7 @@ static void test_a_connect_makes_the_output_current(void) {
     start("camera1/main");
     output_service(&g_out);
     CHECK(g_opens == 1 && g_connects == 1);
-    CHECK(output_socket(&g_out) == 100);
+    CHECK(g_out.sock == 100);
     CHECK(tracker_is_current(g_slot, SRT_INVALID_SOCK, 100));
     const relay_stream_state_t *st = snapshot(g_slot);
     CHECK(st->output_connected && st->retry_failures == 0);
@@ -174,7 +174,7 @@ static void test_a_failed_connect_closes_its_socket_once_and_backs_off(void) {
     start("camera1/main");
     g_connect_fails = 1;
     output_service(&g_out);
-    CHECK(g_connects == 1 && output_socket(&g_out) == SRT_INVALID_SOCK);
+    CHECK(g_connects == 1 && g_out.sock == SRT_INVALID_SOCK);
     CHECK(closed_times(100) == 1);
     CHECK(!tracker_is_current(g_slot, SRT_INVALID_SOCK, 100));
     const relay_stream_state_t *st = snapshot(g_slot);
@@ -234,7 +234,7 @@ static void test_a_failed_send_closes_and_backs_off(void) {
     CHECK(output_send(&g_out, "x", 1) == OUTPUT_FAILED);
     CHECK(!snapshot(g_slot)->have_output_counters); /* null in the status until the next one */
     CHECK(closed_times(100) == 1);
-    CHECK(output_socket(&g_out) == SRT_INVALID_SOCK);
+    CHECK(g_out.sock == SRT_INVALID_SOCK);
     const relay_stream_state_t *st = snapshot(g_slot);
     CHECK(!st->output_connected && st->retry_failures == 1);
     CHECK_STR(st->last_error, "Relay output error to 10.0.0.1:10080 (input peer 10.0.1.20:40000): "
@@ -354,7 +354,7 @@ static void test_an_output_closed_during_connect_is_a_failure_and_closed_once(vo
     g_on_connect = shutdown_during_connect;
     output_service(&g_out);
     CHECK(g_connects == 1);
-    CHECK(output_socket(&g_out) == SRT_INVALID_SOCK);
+    CHECK(g_out.sock == SRT_INVALID_SOCK);
     CHECK(closed_times(100) == 1); /* by the closer; this thread did not close it again */
     CHECK(snapshot(g_slot)->retry_failures == 1 && !snapshot(g_slot)->output_connected);
     finish();
@@ -365,7 +365,7 @@ static void test_closing_the_output_is_idempotent_and_closes_once(void) {
     output_service(&g_out);
     output_close(&g_out);
     output_close(&g_out);
-    CHECK(closed_times(100) == 1 && output_socket(&g_out) == SRT_INVALID_SOCK);
+    CHECK(closed_times(100) == 1 && g_out.sock == SRT_INVALID_SOCK);
 
     output_service(&g_out); /* a closed output never connects again */
     CHECK(g_connects == 1 && g_opens == 1);
@@ -385,7 +385,7 @@ static void test_closing_the_output_is_idempotent_and_closes_once(void) {
 static void test_a_session_without_a_stream_still_forwards(void) {
     start("");
     output_service(&g_out);
-    CHECK(output_socket(&g_out) == 100);
+    CHECK(g_out.sock == 100);
     CHECK(output_send(&g_out, "x", 1) == OUTPUT_SENT);
     g_send_fails = 1;
     CHECK(output_send(&g_out, "x", 1) == OUTPUT_FAILED);
