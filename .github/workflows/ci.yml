@@ -16,7 +16,7 @@ on:
 jobs:
   format:
     name: Format check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: pipx install clang-format==21.1.8 # keep equal to CLANG_FORMAT_MAJOR in scripts/format.sh
@@ -26,21 +26,21 @@ jobs:
 
   unit:
     name: Unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/test-unit.sh
 
   docker:
     name: Docker image
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/test-docker.sh
 
   links:
     name: Bad links
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/build-local.sh
@@ -56,7 +56,7 @@ jobs:
 
   smoke:
     name: Build, smoke and end-to-end tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
       - run: bash scripts/smoke-test.sh

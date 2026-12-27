@@ -2,4 +2,5 @@
 *
 !scripts/goryu.Dockerfile
 !tests/e2e/bonded_caller.c
+!tests/e2e/numbered_ts.h
 !docker/demo-sender/run.sh

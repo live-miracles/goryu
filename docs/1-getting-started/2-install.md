@@ -5,6 +5,9 @@ Goryu runs as a single process. Each release publishes one archive,
 needs (libsrt 1.5.6 built with bonding, OpenSSL's libcrypto, libstdc++,
 libgcc), so it does not depend on the host's libsrt.
 
+It needs x86_64 Linux with glibc 2.38 or newer, such as Ubuntu 24.04 or Debian 13.
+Releases up to v4.1.0 also run on Ubuntu 22.04 and Debian 12 (glibc 2.35 or newer).
+
 ## Download
 
 ```bash

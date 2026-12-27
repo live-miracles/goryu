@@ -137,7 +137,7 @@ a `streamStates` field and the pid of the process it started.
   runs on the machine. Logs go to `objs/load/`.
 - **ThreadSanitizer, end to end.** To run the scenarios against an instrumented relay, build
   `src/*.c` with `-fsanitize=thread -g -O1` in the `goryu-dev` image (linking libsrt and
-  libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.0` from the image
+  libcrypto, not libssl, which the host's may be too old for), put `libtsan.so.2` from the image
   in a directory with the other libraries (`GORYU_LIB_DIR`), and point `GORYU_PATH` at a wrapper
   that starts it with `setarch -R` and
   `TSAN_OPTIONS="log_path=<file> exitcode=0 suppressions=<file>"`. No report file means no race was
@@ -221,8 +221,11 @@ bash scripts/build-release.sh   # writes build/goryu-linux-x86_64.tar.gz and bui
 libsrt tag resolves to a known commit, so a moved tag fails the build instead of
 changing what ships. To update either one:
 
-- Base image: `docker buildx imagetools inspect ubuntu:22.04`, then copy the
-  top-level `Digest:` into the `FROM` line.
+- Base image: `docker buildx imagetools inspect ubuntu:24.04`, then copy the
+  top-level `Digest:` into the `FROM` line here, in `scripts/links.Dockerfile` and
+  in `docker/Dockerfile`. A newer Ubuntu release also raises the oldest glibc the
+  archive runs on: update [Install](../1-getting-started/2-install.md) and tell the
+  Bunryu side.
 - libsrt: `git ls-remote https://github.com/Haivision/srt 'refs/tags/vX.Y.Z'`,
   then set `SRT_TAG` and `SRT_COMMIT` in the Dockerfile. To try another version
   locally without editing files, set both `SRT_TAG` and `SRT_COMMIT` in the

@@ -7,7 +7,7 @@
 #   docker build --build-arg GORYU_VERSION=v3.3.0 -t goryu:v3.3.0 docker
 #
 # GORYU_VERSION is "latest" or a tag (vX.Y.Z). Pin a tag for anything long-lived.
-ARG BASE=ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956
+ARG BASE=ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 
 FROM ${BASE} AS fetch
 ARG GORYU_VERSION=latest

@@ -1,6 +1,6 @@
 # What a bad-link scenario of scripts/test-e2e.sh needs around the relay, which is mounted
 # into it: tc for the impairment, and curl, jq and ss for the checks.
-FROM ubuntu:22.04@sha256:0a9887931b0e38af2e3487ed39e29436b0535c4f3f52e57745baaf79d1898956
+FROM ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09
 # Retried together: apt-get update exits 0 when a mirror cannot be resolved.
 RUN for i in 1 2 3 4 5; do \
         apt-get update -q \
