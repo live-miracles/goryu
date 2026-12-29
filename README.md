@@ -6,7 +6,7 @@ _Goryu (合流, "confluence"): many network paths, one stream._
 
 [![CI](https://github.com/live-miracles/goryu/actions/workflows/ci.yml/badge.svg)](https://github.com/live-miracles/goryu/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/live-miracles/goryu)](https://github.com/live-miracles/goryu/releases/latest)
-[![Docker image](https://img.shields.io/badge/docker-nandisha0%2Fgoryu-2496ed?logo=docker&logoColor=white)](https://hub.docker.com/r/nandisha0/goryu)
+[![Docker image](https://img.shields.io/badge/docker-ghcr.io%2Flive--miracles%2Fgoryu-2496ed?logo=docker&logoColor=white)](https://github.com/live-miracles/goryu/pkgs/container/goryu)
 [![libsrt 1.5.6](https://img.shields.io/badge/libsrt-1.5.6-informational)](https://github.com/Haivision/srt)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 

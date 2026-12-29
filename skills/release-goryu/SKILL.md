@@ -29,6 +29,6 @@ Written for someone who runs Goryu, not for a reviewer:
   each does and how to use it, not commit subjects or file names.
 - An **Upgrading** section: whether the config, the status API or the log format changed, and
   that a restart drops active streams.
-- An **Install** section (archive and checksum, the Docker one-liner), then the compare link.
+- An **Install** section (archive and checksum, the Docker one-liner with `ghcr.io/live-miracles/goryu:<version>`), then the compare link.
 - Only what the diff and the tests back up: no performance or compatibility claim that was not
   measured, and no streamids, passphrases or customer addresses.
